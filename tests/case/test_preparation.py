@@ -2,31 +2,12 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from simapp.case import loader as loader_mod
 from simapp.case.loader import CaseVolume
 from simapp.case.meshing.simplify import is_closed_manifold
-from simapp.case.provider import PipelineCaseProvider
 from simapp.domain.types import CaseRef, Quality
 from tests.case.phantom import make_phantom
-
-
-@pytest.fixture(scope="module")
-def phantom(tmp_path_factory):
-    root = tmp_path_factory.mktemp("data")
-    make_phantom(root / "phantom")
-    return root
-
-
-@pytest.fixture(scope="module")
-def provider(phantom, tmp_path_factory):
-    return PipelineCaseProvider(phantom, tmp_path_factory.mktemp("cache"))
-
-
-@pytest.fixture(scope="module")
-def prepared(provider, phantom):
-    return provider.prepare(CaseRef("phantom", phantom / "phantom"), Quality.INTERACTIVE, {})
 
 
 def test_finds_the_case(provider):

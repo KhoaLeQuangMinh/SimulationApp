@@ -70,7 +70,7 @@ def assemble(ref: CaseRef, quality: Quality, out: dict) -> PreparedCase:
     return PreparedCase(
         ref=ref, quality=quality, centre=centre,
         liver_surface=Mesh(to_m(ls["vertices_mm"]), ls["triangles"]),
-        liver_volume=TetMesh(lv["nodes"], lv["tetrahedra"], lv["surface_triangles"]),
+        liver_volume=TetMesh(lv["nodes"], lv["tetrahedra"], lv["surface_triangles"], lv["surface_vertex_nodes"]),
         labels=SurfaceLabels(out["labels"]["classes"], CONTACT_NAMES),
         support_regions=out["regions"]["support"],
         anatomy=anatomy,

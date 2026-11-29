@@ -4,8 +4,10 @@ A desktop application that rebuilds a patient's abdomen from a CT scan and simul
 in laparoscopic surgery: patient position, CO2, the organs around it and the ligaments that hold it. You adjust the
 forces and see the result live in 3D.
 
-**Status:** milestone M1 (case preparation). A TotalSegmentator case is turned into a simulation-ready patient
-(`simapp prepare <case_dir>`), cached at two quality levels; the physics arrives in M2–M3. See
+**Status:** milestone M2 (engine core). A case is prepared once and cached (`simapp prepare`), then simulated from the
+command line (`simapp run <case_dir> --preset NAME`; `simapp presets` lists them): liver material, gravity and patient
+position, collision, support from the surrounding contents, and fixed support regions. CO2, ligaments and soft
+neighbours arrive in M3, the window in M4–M5. See
 [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/DIAGRAMS.md](docs/DIAGRAMS.md) for the design diagrams, and
 [docs/MODEL.md](docs/MODEL.md) for every physical assumption and its source.
 

@@ -5,8 +5,11 @@ Commands:
     simapp check-sofa [--steps 60]                       step a small SOFA cube without a window and report
     simapp prepare <case_dir> [--quality final|interactive] [--cache DIR]
                                                          prepare a case (cached) and print a summary
+    simapp presets                                       list the named scenarios
+    simapp run <case_dir> --preset NAME [--quality ...] [--set key=value ...] [--out runs]
+                                                         simulate a preset and save the run
 
-Later (docs/PLAN.md, section 11): run, report, presets.
+Later (docs/PLAN.md, section 11): report.
 """
 from __future__ import annotations
 
@@ -56,6 +59,71 @@ def _prepare(case_dir: Path, quality: str, cache: Path) -> int:
     return 0
 
 
+def _parse_value(text: str):
+    low = text.lower()
+    if low in ("true", "false"):
+        return low == "true"
+    for cast in (int, float):
+        try:
+            return cast(text)
+        except ValueError:
+            pass
+    return text
+
+
+def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path, out: Path) -> int:
+    import time
+
+    from simapp.case.provider import PipelineCaseProvider
+    from simapp.domain.types import CaseRef, Quality
+    from simapp.engine.modules.registry import default_modules
+    from simapp.engine.presets import PRESETS
+    from simapp.engine.simulator import InvalidScenario, Simulator, Unstable
+    from simapp.engine.sofa.backend import SofaBackend
+    from simapp.io.runs import save_run
+
+    if preset not in PRESETS:
+        print(f"unknown preset '{preset}'; see `simapp presets`")
+        return 2
+    values = dict(PRESETS[preset].values)
+    for item in sets:
+        key, _, text = item.partition("=")
+        values[key] = _parse_value(text)
+    case_dir = case_dir.resolve()
+    sim = Simulator(SofaBackend(), PipelineCaseProvider(case_dir.parent, cache), default_modules())
+    unknown = set(values) - set(sim.defaults())
+    if unknown:
+        print(f"unknown settings: {', '.join(sorted(unknown))}")
+        return 2
+    sim.load(CaseRef(case_dir.name, case_dir), Quality(quality))
+    try:
+        sim.build(values)
+    except InvalidScenario as e:
+        print("cannot run:", e)
+        return 1
+    t0 = time.time()
+
+    def report(s):
+        st = s.state()
+        print(f"  t={s.time:4.2f} s  max {st.metrics['max_displacement'].value * 1000:6.2f} mm  "
+              f"mean {st.metrics['mean_displacement'].value * 1000:6.2f} mm  speed {s.max_speed * 1000:6.2f} mm/s  "
+              f"({time.time() - t0:.0f} s)", flush=True)
+
+    try:
+        result = sim.run(record_every=0.5, on_record=report)
+    except Unstable as e:
+        print(e)
+        return 1
+    state = sim.state()
+    folder = save_run(out, preset, sim.case, sim.values, result, state, time.time() - t0)
+    for k, m in state.metrics.items():
+        v = m.value * 1000 if m.unit == "m" else (m.value * 100 if k in ("rigid_leak", "buoyancy") else m.value)
+        unit = "mm" if m.unit == "m" else ("%" if k in ("rigid_leak", "buoyancy") else m.unit)
+        print(f"  {m.label:45s} {v:8.2f} {unit}")
+    print(f"saved to {folder}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="simapp", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="command", required=True)
@@ -66,7 +134,22 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("case_dir", type=Path)
     pr.add_argument("--quality", choices=["final", "interactive"], default="final")
     pr.add_argument("--cache", type=Path, default=Path("cache"))
+    sub.add_parser("presets", help="list the named scenarios")
+    r = sub.add_parser("run", help="simulate a preset and save the run")
+    r.add_argument("case_dir", type=Path)
+    r.add_argument("--preset", required=True)
+    r.add_argument("--quality", choices=["final", "interactive"], default="final")
+    r.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    r.add_argument("--cache", type=Path, default=Path("cache"))
+    r.add_argument("--out", type=Path, default=Path("runs"))
     a = ap.parse_args(argv)
+    if a.command == "presets":
+        from simapp.engine.presets import PRESETS
+        for p in PRESETS.values():
+            print(f"{p.name}\n    {p.description}")
+        return 0
+    if a.command == "run":
+        return _run(a.case_dir, a.preset, a.quality, a.set, a.cache, a.out)
     if a.command == "version":
         print(__version__)
         return 0

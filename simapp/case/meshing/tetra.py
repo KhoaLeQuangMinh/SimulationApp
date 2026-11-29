@@ -71,11 +71,12 @@ def boundary_triangles(nodes: np.ndarray, tets: np.ndarray) -> np.ndarray:
 
 
 def surface_on_nodes(surface_vertices: np.ndarray, surface_triangles: np.ndarray, nodes: np.ndarray,
-                     tets: np.ndarray, tolerance: float = 1e-6) -> np.ndarray:
-    """The input surface's triangles re-indexed onto the tetra nodes (gmsh keeps the input surface vertices). If
-    they don't all coincide, the tetra mesh's own boundary is returned instead."""
+                     tets: np.ndarray, tolerance: float = 1e-6) -> tuple[np.ndarray, np.ndarray]:
+    """(surface triangles on the tetra nodes, node index of each input surface vertex). gmsh keeps the input surface
+    vertices as nodes; if they don't all coincide, the tetra mesh's own boundary is used and each surface vertex gets
+    its nearest node."""
     from scipy.spatial import cKDTree
     dist, idx = cKDTree(nodes).query(surface_vertices)
     if dist.max() > tolerance:
-        return boundary_triangles(nodes, tets)
-    return orient_outward(nodes, idx[surface_triangles])
+        return boundary_triangles(nodes, tets), idx
+    return orient_outward(nodes, idx[surface_triangles]), idx

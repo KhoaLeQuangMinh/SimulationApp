@@ -78,7 +78,7 @@ run of the same model, so that supine gravity, which the CT already contains, is
 | Preset | Today's result (mm) | Tolerance |
 |---|---|---|
 | Supine, IVC pins, no collision (dt 0.01, 3 s) | max 228.9, mean 129.0 | ±5 % |
-| Supine, no surrounding support, 800 contact points | max 31.9, mean 16.4, leak 8.6 % | ±10 % |
+| Supine, no surrounding support, 800 contact points | max 26.4, mean 14.1, leak 7.0 % (re-baselined in M2, see note) | ±10 % |
 | Supine check, IVC pins | max 4.9, mean 1.7, leak 0 % | ±0.5 mm |
 | Head-up 20°, left-down 10°, no CO2 (vs supine) | max 1.0, mean 0.4 | ±0.3 mm |
 | CO2 1.5 L, flat (vs supine) | max 7.3, mean 3.0 | ±10 % |
@@ -89,7 +89,14 @@ run of the same model, so that supine gravity, which the CT already contains, is
 | Surgery stage 3 (right triangular + bare area cut) | mean 8.2, max 18.5 | ±10 % |
 | Preparation | liver 1512 ml, 18,437 tetrahedra, 187 IVC nodes, surroundings 969 kg/m³ | ±2 % |
 
-"Surgery" means head-up 20°, left-down 10° and the stated CO2 volume. The tolerances allow for a different random
+"Surgery" means head-up 20°, left-down 10° and the stated CO2 volume.
+
+**Note on the 800-point row (re-baselined in M2).** The old run gave 31.9 / 16.4 mm and 8.6 % leak, but it only
+worked because its contact points happened to miss the pinned area near the IVC. With the new mesh one lands there:
+without the 10 mm keep-clear rule the run blows up (1.2 km). With the rule, the points near the IVC differ. This run
+measures leaking through sparse points, so it depends on point placement by nature, and it wasn't settled at 4 s in
+either version. The safe version of the same scenario gives 26.4 / 14.1 mm and 7.0 % leak, with the same behaviour
+(it leaks, sinks and doesn't settle). That is now the reference. The tolerances allow for a different random
 order in contact sampling and for mesh-simplification differences once open3d is replaced (section 14).
 
 ---
@@ -625,7 +632,10 @@ SOFA directly.
 3. For each module with a `StepHook`: `before_step(ctx)`. Gravity sets the backend gravity; Surroundings and CO2
    compute surface forces; RegionSupport switches the node lists of its pull-only and press-only regions.
 4. `backend.step(dt)`.
-5. Check the result is finite. If not: stop, report "the simulation became unstable", and keep the last good state.
+5. Check the result is **finite and plausible**: no point more than `solver.max_displacement` (0.3 m) from its CT
+   position, and none faster than `solver.max_speed` (2 m/s). If not: stop, report "the simulation became unstable"
+   with the reason, and keep the last good state. Finite alone is not enough: in M2 a solver blow-up stayed finite (a
+   liver "moving" 1.2 km) and would otherwise have been saved as a result.
 6. Every N steps, or at most 30 times a second: publish an immutable `SimState` containing the time, surface
    positions, volume positions (on request), velocities summary, the per-module diagnostics (dry mask, active nodes,
    forces) and the metrics.
@@ -930,8 +940,8 @@ Each milestone ends with something you can use and a check that it works.
 |---|---|---|---|
 | M0 | Set-up | Folder, `pyproject.toml`; install nibabel, scikit-image, pyvista, pyvistaqt, PySide6 and pytest-qt into the SOFA environment; check that SOFA still imports and that SOFA, Qt and VTK run in one process; interfaces (`ports/case_provider.py`, `ports/backend.py`, `engine/modules/base.py`, `domain/params.py`, `domain/types.py`) with no logic; an import-rule test that fails if `engine/` imports `case/` or `engine/sofa/`; `MODEL.md` | `pytest` runs; an empty window opens; SOFA steps a cube inside that window's process |
 | M1 | Domain + case preparation | Port A1–A8 into steps with caching and both quality levels; replace open3d with VTK simplification | Prepared s0050 matches today's files (volumes, counts, regions within tolerance); phantom tests pass |
-| M2 | Engine core | `SofaBackend`, Simulator (no UI), modules: material, solver, position, collision, and `RegionSupport` with Fixed regions (the "IVC pins" preset); provenance; validity rules; command line `run` | Presets "no collision", "no support (800 pts)" and "supine check" match the acceptance table |
-| M3 | Remaining physics | Surroundings, CO2, the remaining support kinds (Spring, Ligament, Soft contact) with the automatic regions, stage presets, reference comparison | The whole acceptance table passes from the command line, and Final passes the convergence checks (section 8), or is refined until it does |
+| M2 | Engine core | `SofaBackend`, Simulator (no UI), modules: material, solver, position, collision, surroundings (moved here from M3: the supine check needs it), and `RegionSupport` with Fixed regions (the "IVC pins" preset); provenance; validity rules; command line `run` | Presets "no collision", "no support (800 pts)" and "supine check" match the acceptance table |
+| M3 | Remaining physics | CO2, the remaining support kinds (Spring, Ligament, Soft contact) with the automatic regions, stage presets, reference comparison | The whole acceptance table passes from the command line, and Final passes the convergence checks (section 8), or is refined until it does |
 | M4 | Viewer | Window, 3D view, anatomy layers, cut-away, views, static liver | Looks like the Blender scene; rotates smoothly |
 | M5 | Live simulation | Worker thread, run/pause/reset, generated physics panels, supports panel (switch, stiffness, provenance), live liver, colour maps, overlays, readout | Each setting can be changed while running, with a visible effect |
 | M6 | Snapshots and Final | Snapshots, compare and difference colouring, export, "Compute Final" with progress | The stage 3 vs stage 1 difference view; exported files match the command-line output |

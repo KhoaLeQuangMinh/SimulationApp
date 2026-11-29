@@ -38,6 +38,7 @@ class TetMesh:
     nodes: np.ndarray               # (n, 3) metres
     tetrahedra: np.ndarray          # (m, 4) node indices
     surface_triangles: np.ndarray   # (k, 3) node indices of the outer surface
+    surface_vertex_nodes: np.ndarray | None = None   # (s,) node index of each liver_surface vertex (they coincide)
 
 
 @dataclass(frozen=True)

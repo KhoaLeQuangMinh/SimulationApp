@@ -151,6 +151,7 @@ class LiverVolumeStep(_Step):
     name = "liver_volume"
     requires = ("liver_surface", "frame")
     per_quality = True
+    version = "2"          # also returns the node of each surface vertex
 
     def parameters(self):
         return [_p("element_mm_final", "Tetrahedron size (Final)", 8.0, "mm", minimum=3.0, maximum=20.0),
@@ -162,8 +163,8 @@ class LiverVolumeStep(_Step):
         v_m = (s["vertices_mm"] - ctx.inputs["frame"]["centre_mm"]) / 1000.0
         size = ctx.value("element_mm_final" if ctx.quality is Quality.FINAL else "element_mm_interactive") / 1000.0
         nodes, tets = tetrahedralise(v_m, s["triangles"], size)
-        return {"nodes": nodes, "tetrahedra": tets,
-                "surface_triangles": surface_on_nodes(v_m, s["triangles"], nodes, tets)}
+        tri, vertex_nodes = surface_on_nodes(v_m, s["triangles"], nodes, tets)
+        return {"nodes": nodes, "tetrahedra": tets, "surface_triangles": tri, "surface_vertex_nodes": vertex_nodes}
 
 
 class LabelsStep(_Step):
