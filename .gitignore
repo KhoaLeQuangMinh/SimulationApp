@@ -1,0 +1,30 @@
+# Patient-derived data never goes into this public repository
+cache/
+runs/
+data/
+*.nii
+*.nii.gz
+*.dcm
+*.npz
+*.npy
+*.ply
+*.stl
+*.msh
+*.vtk
+*.vtu
+*.blend
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

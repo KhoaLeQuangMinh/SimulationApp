@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simapp"
+version = "0.0.1"
+description = "Simulate how the liver moves and deforms in laparoscopic surgery, from a CT scan, live in 3D."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+# SOFA (v26.06) is not on PyPI: it is installed separately and found through SOFA_ROOT (see README).
+# numpy stays at 1.26 because SOFA's Python bindings are built against it.
+dependencies = [
+    "numpy==1.26.*",
+    "scipy>=1.13",
+    "vtk==9.7.*",
+    "pyvista>=0.44",
+    "pyvistaqt>=0.11",
+    "PySide6>=6.7",
+    "nibabel>=5.2",
+    "scikit-image>=0.24",
+    "meshio>=5.3",
+    "gmsh>=4.13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6"]
+
+[project.scripts]
+simapp = "simapp.cli:main"
+simapp-gui = "simapp.app.main:main"
+
+[tool.setuptools.packages.find]
+include = ["simapp*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "sofa: needs SOFA (found through SOFA_ROOT)",
+    "slow: takes minutes (regression, convergence)",
+]

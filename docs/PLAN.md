@@ -306,7 +306,7 @@ SimulationApp/
 │   │   ├── cache.py            stores/loads results keyed by (case, step, params, code version)
 │   │   └── provider.py         PipelineCaseProvider: implements the CaseProvider port (pipeline + cache)
 │   ├── ports/                  the interfaces the engine depends on (no implementations)
-│   │   ├── case_provider.py    CaseProvider, CaseRef, Quality
+│   │   ├── case_provider.py    CaseProvider (CaseRef and Quality are domain types, in domain/types.py)
 │   │   └── backend.py          PhysicsBackend, SceneSpec and its parts
 │   ├── engine/
 │   │   ├── sofa/
@@ -961,13 +961,14 @@ After that, see section 16.
 
 ---
 
-## 15. Open decisions
+## 15. Decisions
 
-1. **Window toolkit.** This plan assumes a desktop app with PySide6 and PyVista. The alternatives were a browser app
-   or a Blender add-on.
-2. **Git.** Settled: `SimulationApp` is its own repository (github.com/KhoaLeQuangMinh/SimulationApp).
-3. **Old scripts.** Keep `registration-coding/scene/` unchanged until M3's regression passes, then mark it as
-   replaced?
+| Decision | Choice | Why |
+|---|---|---|
+| Window toolkit | **PySide6 (Qt) + PyVista (VTK)**, desktop, same process as SOFA | Live updates without streaming; VTK is built for medical meshes; mature and open source. The window is the outermost adapter, so a later move (e.g. to 3D Slicer or a browser) rewrites only `app/`. |
+| Repository | Its own public repository, github.com/KhoaLeQuangMinh/SimulationApp | No patient-derived data, cache or runs are ever committed (`.gitignore`); nothing from LLR-LUS |
+| Licence | **MIT** | Anyone may reuse the code with credit. TotalSegmentator data (CC BY 4.0) is credited in the README. |
+| Old scripts | `registration-coding/scene/` stays unchanged until the app reproduces today's results (acceptance table), then is marked as replaced | Keeps a working reference |
 
 ---
 
