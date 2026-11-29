@@ -386,21 +386,22 @@ upper-section length re-runs only `regions`.
 
 | Step | Requires | Produces | PREPARE parameters (default) | Now in |
 |---|---|---|---|---|
-| `load` | — | CT, affine, spacing, mask index, all in the **standard patient frame** (x patient's right, y front, z head, millimetres); every loader for every dataset must convert to this | — | `ct_scene.Case` |
+| `load` (not cached: opened only when a step must run) | — | CT, affine, spacing, mask index, all in the **standard patient frame** (x patient's right, y front, z head, millimetres); every loader for every dataset must convert to this | — | `ct_scene.Case` |
+| `frame` | load | the liver-centred origin: the liver mask's centroid, shared by both quality levels | — | (new) |
 | `body` | load | body mask | body HU threshold (−500) | `Case.body` |
 | `wall` | load, body | subcutaneous fat, wall, cavity | fat HU (−190…−30), wall max (30 mm), rays (720), smoothing | `wall.derive` |
 | `diaphragm` | load, wall | height field, voxels, surface mesh | gap below lung (3 mm) | `wall.diaphragm_*` |
 | `abdomen` | wall, diaphragm | abdominal cavity below the diaphragm | — | `wall.derive` |
-| `anatomy_meshes` | load, wall, diaphragm | display surfaces of every structure | triangles per structure | `ct_scene`, `sim_prep` |
+| `anatomy` | load, body, wall, diaphragm | display surfaces of every structure | triangles per structure | `ct_scene`, `sim_prep` |
 | `liver_surface` | load | liver surface (closed) | triangles (6000 Final / 2000 Interactive), smoothing (1.0) | `sim_prep` |
-| `liver_tetra` | liver_surface | tetrahedral mesh | element size (8 mm Final / ~15 mm Interactive) | `sim_prep.tetrahedralise` |
+| `liver_volume` | liver_surface, frame | tetrahedral mesh (surface vertices kept on it) | element size (8 mm Final / ~15 mm Interactive) | `sim_prep.tetrahedralise` |
 | `labels` | liver_surface, wall, diaphragm | contact class per surface point | reach per class (4–7 mm) | `classify_liver_surface` |
 | `container` | abdomen, wall | boundary of the allowed space; each triangle tagged with the structure it belongs to | margin (60 mm), level (0.3), triangles (40k) | `sim_prep` |
-| `ivc_nodes` | liver_tetra | nodes within reach of the IVC (pins / contact exclusion) | reach (5 mm) | `sim_prep` |
+| *(ivc_nodes)* | – | folded into `regions`: the `ivc_pins` region (Fixed, off by default) is the liver within 5 mm of the IVC | – | `sim_prep` |
 | `regions` | liver_tetra, labels | the automatic `SupportSet`: each region as a `SurfacePatch` with its kind, default settings and pull direction, provenance MEASURED | IVC upper section (25 mm, ×3), left tip (25 mm), right tip (top 15 %) | `prepare_attachments` |
 | `surroundings` | abdomen | contents density; gas-candidate points | which organs stay in place; point spacing (2 voxels) | `prepare_fluid` |
 | `landmarks` | load, body | umbilicus point, bed level | vertebra levels (L3/L4) | `gas_fill.umbilicus` |
-| `leakmap` | abdomen, wall | distance-outside-allowed-space volume | — | `sim_report` |
+| `leak_map` | container, frame | distance outside the allowed space, cropped around the liver | margin (80 mm) | `sim_report` |
 
 **Outputs:** one `PreparedCase`, saved as NPZ plus PLY files in the cache. It contains:
 - the meshes, in metres centred on the liver;
@@ -660,7 +661,7 @@ This replaces the naming tricks in the current scripts.
 | | Interactive | Final |
 |---|---|---|
 | Liver surface | ~2000 triangles | 6000 |
-| Tetrahedra | ~2000–3000 (element ~15 mm) | ~18,000 (8 mm) |
+| Tetrahedra | ~4,200 for s0050 (element 15 mm; the 2,000-triangle surface sets the size more than the element setting does: an M7 tuning knob) | ~19,100 for s0050 (8 mm) |
 | Contact points | ~300 | 1500 |
 | Time step | 0.05 s | 0.05 s (0.01 for the no-collision preset) |
 | Goal | ≥ 5 steps/s, so settling is visible within ~15 s | the acceptance numbers |

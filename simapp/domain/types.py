@@ -69,8 +69,10 @@ class PreparedCase:
     support_regions: SupportSet
     anatomy: dict[str, Mesh] = field(default_factory=dict)  # display meshes: organs, bones, wall, diaphragm, skin
     colours: dict[str, str] = field(default_factory=dict)   # anatomy name -> hex colour
+    opacities: dict[str, float] = field(default_factory=dict)
     container: Mesh | None = None                           # boundary of the space the liver may occupy
-    container_owner: np.ndarray | None = None               # (triangles,) structure index of each container triangle
+    container_owner: np.ndarray | None = None               # (triangles,) index into container_owner_names, or -1
+    container_owner_names: tuple[str, ...] = ()             # soft neighbours the container triangles lie against
     contents_density: float | None = None                   # kg/m3, mobile abdominal contents
     gas_points: np.ndarray | None = None                    # (p, 3) points the gas can displace
     gas_point_volume: float | None = None                   # m3 represented by each gas point

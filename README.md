@@ -4,9 +4,10 @@ A desktop application that rebuilds a patient's abdomen from a CT scan and simul
 in laparoscopic surgery: patient position, CO2, the organs around it and the ligaments that hold it. You adjust the
 forces and see the result live in 3D.
 
-**Status:** milestone M0 (set-up). The architecture, interfaces and environment are in place; the physics arrives in
-M1–M3. See [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/DIAGRAMS.md](docs/DIAGRAMS.md) for the design diagrams,
-and [docs/MODEL.md](docs/MODEL.md) for every physical assumption and its source.
+**Status:** milestone M1 (case preparation). A TotalSegmentator case is turned into a simulation-ready patient
+(`simapp prepare <case_dir>`), cached at two quality levels; the physics arrives in M2–M3. See
+[docs/PLAN.md](docs/PLAN.md) for the plan, [docs/DIAGRAMS.md](docs/DIAGRAMS.md) for the design diagrams, and
+[docs/MODEL.md](docs/MODEL.md) for every physical assumption and its source.
 
 ## Requirements
 
@@ -37,9 +38,13 @@ SOFA, Qt and VTK work together in one process. Both end with `RESULT OK`.
 ## Run
 
 ```bash
+simapp prepare path/to/totalsegmentator/s0050 --quality final
 simapp-gui
 pytest
 ```
+
+`simapp prepare` caches every step in `cache/`, so the second run is instant and a changed setting re-runs only the
+steps it affects.
 
 The window currently shows an empty bed: every case will open with the patient lying on their back on it.
 
