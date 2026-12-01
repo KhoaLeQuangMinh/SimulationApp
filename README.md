@@ -4,10 +4,11 @@ A desktop application that rebuilds a patient's abdomen from a CT scan and simul
 in laparoscopic surgery: patient position, CO2, the organs around it and the ligaments that hold it. You adjust the
 forces and see the result live in 3D.
 
-**Status:** milestone M2 (engine core). A case is prepared once and cached (`simapp prepare`), then simulated from the
-command line (`simapp run <case_dir> --preset NAME`; `simapp presets` lists them): liver material, gravity and patient
-position, collision, support from the surrounding contents, and fixed support regions. CO2, ligaments and soft
-neighbours arrive in M3, the window in M4–M5. See
+**Status:** milestone M5 (live simulation). A case is prepared once and cached, then simulated in the window
+(`simapp-gui`) or from the command line (`simapp run <case_dir> --preset NAME`; `simapp presets` lists them): liver
+material, gravity and patient position, collision, support from the surrounding contents, CO2, and the liver's
+supports (IVC, bare area, ligaments, soft neighbours) with the surgical stages. Snapshots, comparison and export
+arrive in M6. See
 [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/DIAGRAMS.md](docs/DIAGRAMS.md) for the design diagrams, and
 [docs/MODEL.md](docs/MODEL.md) for every physical assumption and its source.
 
@@ -41,14 +42,30 @@ SOFA, Qt and VTK work together in one process. Both end with `RESULT OK`.
 
 ```bash
 simapp prepare path/to/totalsegmentator/s0050 --quality final
-simapp-gui
+simapp run path/to/totalsegmentator/s0050 --preset surgery-stage1
+simapp-gui path/to/totalsegmentator/s0050
 pytest
 ```
 
 `simapp prepare` caches every step in `cache/`, so the second run is instant and a changed setting re-runs only the
-steps it affects.
+steps it affects. Run the commands from this folder: the cache and the results go to `cache/` and `runs/` here.
 
-The window currently shows an empty bed: every case will open with the patient lying on their back on it.
+**The window.** Every case opens the same way: the patient lies on their back on a bed, seen from their right side
+(the surgeon's view), with the front of the body opened down to the level of the liver's centre. The simulation is
+built at the CT shape with the "supine-check" preset, ready to run.
+- Top bar: the case, the quality level (Interactive: coarse and fast; Final: fine), and the preset (a named scenario,
+  e.g. `surgery-stage1`).
+- Under the 3D view: Run / Pause (Space), Reset to the CT shape (R), the status, the simulated time and speed.
+- Left, **Scene**: views (keys 1–6), colouring of the liver (C cycles: displacement, what it touches, support
+  regions, held up by the contents or in gas), the cut-away, overlays (gravity, gas level and region, port), layers,
+  and the table display (T: the table tilts in the room, or the patient stays flat).
+- Left, **Physics**: every setting, generated from the physics modules. Most apply while it runs; ↻ marks a setting
+  that restarts from the CT shape (you are asked first), ⚙ one that prepares the case again.
+- Left, **Supports**: each support region with its kind and source, an on/off switch (unticked = cut), its
+  stiffness, and Show to highlight it on the liver.
+- Right: the measurements and the mean movement of each part of the liver surface.
+- The physics runs in its own process, so the window stays responsive while it computes. A case not yet prepared
+  at a quality level is prepared in the background (a few minutes the first time).
 
 ## Data
 

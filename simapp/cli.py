@@ -78,29 +78,25 @@ def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path
     from simapp.domain.types import CaseRef, Quality
     from simapp.engine.modules.registry import default_modules
     from simapp.engine.presets import PRESETS
+    from simapp.engine.scenario import ScenarioRunner
     from simapp.engine.simulator import InvalidScenario, Simulator, Unstable
     from simapp.engine.sofa.backend import SofaBackend
-    from simapp.io.runs import save_run
+    from simapp.io.runs import FileReferenceStore, save_run
 
     if preset not in PRESETS:
         print(f"unknown preset '{preset}'; see `simapp presets`")
         return 2
-    values = dict(PRESETS[preset].values)
+    overrides = {}
     for item in sets:
         key, _, text = item.partition("=")
-        values[key] = _parse_value(text)
+        overrides[key] = _parse_value(text)
     case_dir = case_dir.resolve()
     sim = Simulator(SofaBackend(), PipelineCaseProvider(case_dir.parent, cache), default_modules())
-    unknown = set(values) - set(sim.defaults())
+    unknown = {k for k in overrides if k not in sim.defaults() and not k.startswith("support.")}
     if unknown:
         print(f"unknown settings: {', '.join(sorted(unknown))}")
         return 2
     sim.load(CaseRef(case_dir.name, case_dir), Quality(quality))
-    try:
-        sim.build(values)
-    except InvalidScenario as e:
-        print("cannot run:", e)
-        return 1
     t0 = time.time()
 
     def report(s):
@@ -109,17 +105,26 @@ def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path
               f"mean {st.metrics['mean_displacement'].value * 1000:6.2f} mm  speed {s.max_speed * 1000:6.2f} mm/s  "
               f"({time.time() - t0:.0f} s)", flush=True)
 
+    def reference(name, cached):
+        print(f"reference '{name}': {'reused' if cached else 'running first'}", flush=True)
+
     try:
-        result = sim.run(record_every=0.5, on_record=report)
+        run = ScenarioRunner(sim, FileReferenceStore(out)).run(preset, overrides, report, reference)
+    except InvalidScenario as e:
+        print("cannot run:", e)
+        return 1
     except Unstable as e:
         print(e)
         return 1
-    state = sim.state()
-    folder = save_run(out, preset, sim.case, sim.values, result, state, time.time() - t0)
-    for k, m in state.metrics.items():
-        v = m.value * 1000 if m.unit == "m" else (m.value * 100 if k in ("rigid_leak", "buoyancy") else m.value)
-        unit = "mm" if m.unit == "m" else ("%" if k in ("rigid_leak", "buoyancy") else m.unit)
-        print(f"  {m.label:45s} {v:8.2f} {unit}")
+    folder = save_run(out, sim.case, run, time.time() - t0)
+    for k, m in run.state.metrics.items():
+        pct = k in ("rigid_leak", "buoyancy", "in_gas")
+        v = m.value * 1000 if m.unit == "m" else (m.value * 100 if pct else m.value)
+        print(f"  {m.label:45s} {v:8.2f} {'mm' if m.unit == 'm' else ('%' if pct else m.unit)}")
+    if run.comparison:
+        c = run.comparison
+        print(f"  vs {c.reference}: max {c.max * 1000:.1f} mm, mean {c.mean * 1000:.1f} mm, "
+              f"p95 {c.p95 * 1000:.1f} mm; mean shift {c.describe()}")
     print(f"saved to {folder}")
     return 0
 

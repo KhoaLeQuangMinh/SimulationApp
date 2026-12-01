@@ -10,7 +10,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
-from simapp.domain.params import Parameter, ParamValues
+from simapp.domain.params import Parameter, ParamKind, ParamValues
 from simapp.domain.types import PreparedCase
 from simapp.engine.state import Metric, OverlaySpec, SimState
 from simapp.ports.backend import PhysicsBackend, SceneSpec
@@ -69,6 +69,14 @@ class MetricProvider(Protocol):
 class RequirementProvider(Protocol):
     def requires(self, values: ParamValues) -> set[str]:
         """Parts of the PreparedCase this module needs, e.g. {"container"} (see PreparedCase.provenance)."""
+        ...
+
+
+@runtime_checkable
+class KindOverride(Protocol):
+    def kind_of(self, key: str, case: PreparedCase | None) -> ParamKind | None:
+        """The kind of one of this module's parameters for this case, when it differs from the declaration (switching
+        a fixed support region changes the scene, so it needs a restart); None = as declared."""
         ...
 
 

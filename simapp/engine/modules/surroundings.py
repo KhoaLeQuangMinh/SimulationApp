@@ -23,6 +23,7 @@ class Surroundings:
     def __init__(self):
         self._tri = None
         self._buoyancy = 0.0
+        self._dry = 0.0
 
     def parameters(self) -> list[Parameter]:
         return [
@@ -56,8 +57,10 @@ class Surroundings:
         f, dry = hydrostatic_forces(x, self._tri, self.density(ctx.case, ctx.values), up, h_top, ctx.ramp)
         ctx.backend.set_surface_forces(f)
         ctx.shared["dry"] = dry
+        self._dry = float(dry.mean())
         weight = self._liver_mass * G * ctx.ramp
         self._buoyancy = float(f.sum(0) @ up / weight) if weight > 0 else 0.0
 
     def metrics(self, state: SimState, case: PreparedCase, values: ParamValues) -> dict[str, Metric]:
-        return {"buoyancy": Metric(self._buoyancy, "", "Weight carried by the contents")}
+        return {"buoyancy": Metric(self._buoyancy, "", "Weight carried by the contents"),
+                "in_gas": Metric(self._dry, "", "Liver surface in gas")}

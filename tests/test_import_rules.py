@@ -61,3 +61,10 @@ def test_nothing_imports_the_app_except_itself():
     bad = [f"{f.relative_to(PKG)} imports {m}" for f in PKG.rglob("*.py") if PKG / "app" not in f.parents
            for m in imports(f) if m.startswith("simapp.app")]
     assert bad == []
+
+
+def test_only_the_window_composition_root_creates_adapters():
+    """In the app, only main.py may import the adapters (case preparation, SOFA); the rest uses the ports."""
+    bad = [f"{f.relative_to(PKG)} imports {m}" for f in files("app") if f.name != "main.py" for m in imports(f)
+           if m.startswith(("simapp.case", "simapp.engine.sofa"))]
+    assert bad == []

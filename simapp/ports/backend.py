@@ -65,6 +65,7 @@ class SceneSpec:
     springs: list[SpringGroup] = field(default_factory=list)
     contact: ContactSpec | None = None
     surface_forces: bool = False  # a force target on the body surface (contents pressure)
+    obstacle_removed: list[np.ndarray] = field(default_factory=list)   # obstacle triangles taken out (soft contacts)
 
 
 @runtime_checkable

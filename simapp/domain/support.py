@@ -37,7 +37,8 @@ class SurfacePatch:
     """
 
     points: np.ndarray                 # (k, 3)
-    weights: np.ndarray                # (k,), sums to 1
+    weights: np.ndarray                # (k,), sums to 1 (area-based, possibly emphasised, e.g. the IVC's top)
+    area: float = 0.0                  # m2, the patch's surface area (per-area stiffness uses it)
 
 
 class AnchorMode(Enum):

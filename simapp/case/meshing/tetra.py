@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 from pathlib import Path
 
 import meshio
@@ -21,7 +22,8 @@ def tetrahedralise(vertices: np.ndarray, triangles: np.ndarray, size: float) -> 
     with tempfile.TemporaryDirectory() as tmp:
         stl, msh = Path(tmp) / "surface.stl", Path(tmp) / "volume.msh"
         meshio.write(stl, meshio.Mesh(vertices, [("triangle", triangles)]), binary=True)
-        gmsh.initialize()
+        # gmsh's Ctrl-C handler can only be installed on the main thread; the window prepares cases on a worker
+        gmsh.initialize(interruptible=threading.current_thread() is threading.main_thread())
         try:
             gmsh.option.setNumber("General.Terminal", 0)
             gmsh.merge(str(stl))

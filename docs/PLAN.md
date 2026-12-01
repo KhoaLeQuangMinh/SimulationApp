@@ -81,15 +81,23 @@ run of the same model, so that supine gravity, which the CT already contains, is
 | Supine, no surrounding support, 800 contact points | max 26.4, mean 14.1, leak 7.0 % (re-baselined in M2, see note) | ±10 % |
 | Supine check, IVC pins | max 4.9, mean 1.7, leak 0 % | ±0.5 mm |
 | Head-up 20°, left-down 10°, no CO2 (vs supine) | max 1.0, mean 0.4 | ±0.3 mm |
-| CO2 1.5 L, flat (vs supine) | max 7.3, mean 3.0 | ±10 % |
-| Surgery, CO2 0.75 / 1.5 / 3 L, IVC pins (vs supine) | mean 4.4 / 6.2 / 8.0 | ±10 % |
+| CO2 1.5 L, flat (vs supine) | max 6.7, mean 2.5 (was 7.3, 3.0) | ±10 % |
+| Surgery, CO2 0.75 / 1.5 / 3 L, IVC pins (vs supine) | mean 3.6 / 4.8 / 6.3 (was 4.4 / 6.2 / 8.0) | ±10 % |
 | Supine check, ligaments ×⅓ / ×1 / ×3 | mean 1.0 / 0.9 / 0.9 | ±0.3 mm |
-| Surgery stage 1, ligaments ×⅓ / ×1 / ×3 (vs supine) | mean 7.6 / 7.6 / 7.0, p95 at ×1 17.2 | ±10 % |
-| Surgery stage 2 (left triangular cut) | mean 7.5, max 19.9 | ±10 % |
-| Surgery stage 3 (right triangular + bare area cut) | mean 8.2, max 18.5 | ±10 % |
+| Surgery stage 1, ligaments ×⅓ / ×1 / ×3 (vs supine) | mean 6.2 / 6.4 / 6.3, p95 at ×1 15.7 (was 7.6 / 7.6 / 7.0, 17.2) | ±10 % |
+| Surgery stage 2 (left triangular cut) | mean 6.4, max 17.0 (was 7.5, 19.9) | ±10 % |
+| Surgery stage 3 (right triangular + bare area cut) | mean 7.1, max 15.9 (was 8.2, 18.5) | ±10 % |
 | Preparation | liver 1512 ml, 18,437 tetrahedra, 187 IVC nodes, surroundings 969 kg/m³ | ±2 % |
 
 "Surgery" means head-up 20°, left-down 10° and the stated CO2 volume.
+
+**Note on the CO2 rows (re-recorded in M3).** At 1,500 contact points every row reproduced the old scripts (26 of 26,
+`runs/acceptance-20261130-082837.json`); the old values are kept in brackets. Contact convergence then failed for
+stage 1 (section 8), and Final moved to 3,000 points. That leaves the rows without CO2 unchanged (they still match),
+but the rows with CO2 move 15-23 % less (about 1-1.4 mm on average), because the liver then rests on a few heavily
+loaded contacts and denser points let it sink less. The order of the results and the direction of the shift (toward
+the back and the feet) are unchanged. The difference is inside the documented contact uncertainty (`MODEL.md`,
+section 4).
 
 **Note on the 800-point row (re-baselined in M2).** The old run gave 31.9 / 16.4 mm and 8.6 % leak, but it only
 worked because its contact points happened to miss the pinned area near the IVC. With the new mesh one lands there:
@@ -116,7 +124,7 @@ Coding rules:
   physics and are the most heavily tested.
 - **Typed dataclasses for data passed between units** (`Mesh`, `TetMesh`, `Region`, `PreparedCase`, `SimState`,
   `SimulationConfig`). No loose dicts across module boundaries.
-- **Only the engine's worker thread touches SOFA.** The UI sends commands and receives copies of the state.
+- **Only the physics process touches SOFA.** The window sends commands and receives copies of the state (frames).
 - **Parameters in one place.** Every adjustable number is declared once, as a `Parameter`, with its unit, range,
   default, kind and source. The UI, the command line, presets and saved configs all read that declaration.
 - **Known SOFA pitfalls are encoded as tests** (section 12), so they can't come back:
@@ -335,15 +343,19 @@ SimulationApp/
 │   │   ├── state.py            SimState (immutable snapshot passed to the UI)
 │   │   ├── settle.py           settled criterion
 │   │   ├── validity.py         validity rules checked before Run (section 3.3)
-│   │   ├── commands.py         Run, Pause, Reset, SetParam, Snapshot, ... (command objects)
-│   │   └── simulator.py        lifecycle, step loop, command queue, state publishing
+│   │   ├── commands.py         LoadCase, Build, SetValues, Run, Pause, Reset, ... (command objects)
+│   │   ├── changes.py          what a change costs: LIVE, RESTART or PREPARE (per case, e.g. fixed regions)
+│   │   ├── session.py          interactive lifecycle: commands, run/pause, state machine, Frames; serve() is the
+│   │   │                       physics process (M5)
+│   │   └── simulator.py        build, step, measure (synchronous; the command line uses it directly)
 │   ├── io/
 │   │   ├── export.py           meshes (PLY/STL), states (NPZ), config + metrics (JSON), report (Markdown)
 │   │   └── snapshots.py        snapshot store (in memory, saved per session)
 │   ├── app/                    Qt + PyVista; nothing else imports this
 │   │   ├── main.py             entry point and composition root: creates the adapters, injects them
 │   │   ├── main_window.py      layout, menus, shortcuts
-│   │   ├── worker.py           QThread wrapper around Simulator; Qt signals for states and progress
+│   │   ├── sim_client.py       starts the physics process, sends commands, turns its Frames into Qt signals
+│   │   ├── case_loader.py      prepares a case in a background thread (QThread), with progress
 │   │   ├── viewport/
 │   │   │   ├── viewport.py     PyVista QtInteractor, camera presets, cut-away plane
 │   │   │   ├── anatomy.py      static anatomy actors, layer visibility, transparency
@@ -484,7 +496,7 @@ Kinds:
 | Parameter | Default | Range | Unit | Kind |
 |---|---|---|---|---|
 | Enabled | on | on/off | – | RESTART |
-| Contact points | 1500 Final / 300 Interactive | 100–3000 | – | RESTART |
+| Contact points | 3000 Final / 300 Interactive | 100–9000 (beyond the surface vertex count, triangle centres are added) | – | RESTART |
 | Detection distance (alarm) | 3.0 | 1–10 | mm | RESTART |
 | Contact distance | 0.5 | 0.1–2 | mm | RESTART |
 | Keep clear of IVC nodes | 10 | 0–20 | mm | RESTART |
@@ -622,7 +634,15 @@ SOFA directly.
                          └──PREPARE param───┘  (RESTART param: rebuild, back to Ready)
 ```
 
-### 7.2 Step loop (worker thread)
+### 7.2 Step loop (physics process)
+
+The interactive loop (`engine/session.py`) runs in **its own process**, started by the window. Measured in M5: while
+SOFA steps, another Python thread in the same process gets about 4 % of its normal time, because SOFA holds Python's
+global lock, so a thread would freeze the window during every step. In a separate process the window stays smooth
+(its event loop kept about 50 of 62 ticks per second during a run), and a SOFA crash cannot take the window down
+(Reset starts a new process). Frames cross the process boundary by pickling: about 70 kB each, at most 30 per second.
+The command line uses the same Simulator directly, without a session.
+
 
 1. Take all queued commands and apply them:
    - LIVE parameters go straight into the modules;
@@ -643,9 +663,13 @@ SOFA directly.
 
 ### 7.3 Commands (Command pattern; engine/commands.py)
 
-`LoadCase`, `Prepare(quality)`, `Build`, `Run`, `Pause`, `Reset`, `SetParam(module, name, value)`,
+`LoadCase`, `Prepare(quality)`, `Build`, `Run`, `Pause`, `Reset`, `SetValues(changes)`,
 `ApplyPreset(name)`, `TakeSnapshot(label)`, `SetReference(snapshot)`, `Export(snapshot, what)`, and from version 1.1
 `AddRegion(region)`, `EditRegion(name, changes)`, `RemoveRegion(name)`.
+
+In M5: `LoadCase`, `Build`, `SetValues`, `Run`, `Pause`, `Reset`, and `Shutdown` for the process. A preset is a
+`Build` with the preset's values. The window prepares a case through the CaseProvider before `LoadCase` (the physics
+process then loads it from the cache). Snapshot commands arrive in M6, region editing in version 1.1.
 
 `Run` is refused while a validity rule fails (section 3.3). The refusal names the rule and how to fix it.
 
@@ -672,7 +696,7 @@ This replaces the naming tricks in the current scripts.
 |---|---|---|
 | Liver surface | ~2000 triangles | 6000 |
 | Tetrahedra | ~4,200 for s0050 (element 15 mm; the 2,000-triangle surface sets the size more than the element setting does: an M7 tuning knob) | ~19,100 for s0050 (8 mm) |
-| Contact points | ~300 | 1500 |
+| Contact points | ~300 | 3000 (see the convergence result below) |
 | Time step | 0.05 s | 0.05 s (0.01 for the no-collision preset) |
 | Goal | ≥ 5 steps/s, so settling is visible within ~15 s | the acceptance numbers |
 | Use | exploring, setting up | results, export, training data |
@@ -723,6 +747,13 @@ more detail no longer changes the answer. This hasn't been checked for today's r
 Presets: the supine check and surgery stage 1 (the largest deformation). If a check fails, Final gets finer (6 mm
 elements, or more points) and the acceptance values are re-recorded. The results go in `PERFORMANCE.md`.
 
+**Result (M3).** The mesh is converged: 6 mm against 8 mm elements differ by 0.06 mm (supine) and 0.93 mm (stage 1)
+at the 95th percentile. Contact is converged for the supine check (0.13 mm) but **not** for stage 1: 1,500 → 3,000
+points changed it by 2.72 mm p95, and 3,000 → 6,000 by 3.42 mm, so point contact itself is the limit, not the count.
+Decision: accept point contact as approximate, use 3,000 points at Final (6,000 takes about an hour per run), record
+the uncertainty (±1.5 mm mean, ±3.5 mm p95) in `MODEL.md` section 4, and re-record the acceptance values at 3,000.
+A better contact method is on the roadmap (section 16).
+
 ---
 
 ## 9. Measurements and colour maps
@@ -743,14 +774,16 @@ elements, or more points) and the acceptance values are re-recorded. The results
 | Steps per second | wall-clock | Simulator |
 
 **Liver colour-by options:**
-- displacement (from CT or from the reference);
-- difference between two snapshots;
-- contact class;
-- support map;
-- attachment regions;
-- contents pressure.
+- displacement (from CT or from the reference) (M5: from the CT shape; from a reference in M6);
+- difference between two snapshots (M6);
+- contact class (M5: "what it touches on the CT");
+- support map (M5: "held up by the contents / in gas"; contact and pinned states later);
+- attachment regions (M5: "support regions", one region highlighted from the supports panel);
+- contents pressure (later).
 
-Each has a legend. The colours follow one scale per quantity, so different runs are comparable.
+Each has a legend: a colour bar in the 3D view for a scale, a list of colours in the scene panel for categories (M5:
+drawn in 3D, long category names were cut off). The colours follow one scale per quantity, so different runs are
+comparable.
 
 ---
 
@@ -822,7 +855,9 @@ Two coordinate frames, kept separate:
   - Head end;
   - Feet end.
 
-  Views follow the bed when the table tilts, so "Above" stays perpendicular to the bed.
+  The viewing direction follows the bed when the table tilts, so "Above" stays perpendicular to the bed. The
+  screen's up stays the room's up (except in "Above", where the head stays at the top), so gravity points down the
+  screen and the tilt is visible. (Found in M4: a camera that turned fully with the bed hid the tilt.)
 - Cut-away slider: a clipping plane parallel to the bed that removes the front of the body (the skin, abdominal wall
   and ribs above it), so the organs are visible from above.
 - The CT-position liver as an optional wireframe.
@@ -865,7 +900,7 @@ not set elsewhere in the plan.
 | **Physics** (section 6) | | |
 | Liver | E 5 kPa, ν 0.45, 1060 kg/m³, corotational | |
 | Patient position | supine: head-up 0°, side tilt 0°, g 9.81 | the surgery presets use 20° head-up, 10° left-down |
-| Collision | on; 300 contact points (Interactive), 1500 (Final) | |
+| Collision | on; 300 contact points (Interactive), 3000 (Final) | |
 | Surroundings | on; density from the CT (969 kg/m³ for s0050) | |
 | CO2 | off; 1500 ml when switched on | |
 | Supports | anatomical regions, stage 1 (all on) | "IVC pins" as a preset |
@@ -943,7 +978,7 @@ Each milestone ends with something you can use and a check that it works.
 | M2 | Engine core | `SofaBackend`, Simulator (no UI), modules: material, solver, position, collision, surroundings (moved here from M3: the supine check needs it), and `RegionSupport` with Fixed regions (the "IVC pins" preset); provenance; validity rules; command line `run` | Presets "no collision", "no support (800 pts)" and "supine check" match the acceptance table |
 | M3 | Remaining physics | CO2, the remaining support kinds (Spring, Ligament, Soft contact) with the automatic regions, stage presets, reference comparison | The whole acceptance table passes from the command line, and Final passes the convergence checks (section 8), or is refined until it does |
 | M4 | Viewer | Window, 3D view, anatomy layers, cut-away, views, static liver | Looks like the Blender scene; rotates smoothly |
-| M5 | Live simulation | Worker thread, run/pause/reset, generated physics panels, supports panel (switch, stiffness, provenance), live liver, colour maps, overlays, readout | Each setting can be changed while running, with a visible effect |
+| M5 | Live simulation | Physics process, run/pause/reset, generated physics panels, supports panel (switch, stiffness, provenance), live liver, colour maps, overlays, readout | Each setting can be changed while running, with a visible effect |
 | M6 | Snapshots and Final | Snapshots, compare and difference colouring, export, "Compute Final" with progress | The stage 3 vs stage 1 difference view; exported files match the command-line output |
 | M7 | Interactive speed and accuracy | Measure and tune the Interactive level (mesh size, contact-point count and weighted placement); `PERFORMANCE.md` with speed and the gap to Final per preset | ≥ 5 steps/s with collision on, **and** on every preset: shape difference to Final ≤ 2 mm (p95) and rigid leak ≤ 2 %. Otherwise a documented fallback (section 8) |
 | v1 | Release | README, the acceptance table re-run, tag | All of the above |
@@ -964,7 +999,7 @@ After that, see section 16.
 | SOFA and Qt/VTK conflict in one process | App can't run | Tested first, in M0. Fallback: run SOFA in a child process with shared-memory state |
 | SOFA's Python bindings need numpy 1.26 | Newer libraries may require numpy 2 | Pin numpy 1.26; choose scikit-image/pyvista versions that support it (checked in M0) |
 | open3d unavailable or conflicting in this environment | Mesh simplification missing | Use VTK quadric decimation (VTK is already installed). Small mesh differences are allowed for in the tolerances. |
-| SOFA objects touched from two threads | Random crashes | Only the worker thread touches SOFA; the UI gets copies |
+| SOFA objects touched from two threads | Random crashes | Only the physics process touches SOFA; the window gets copies |
 | Results drift from today's scripts | Can't trust the app | Regression table; keep the old scripts until it passes |
 | Parameters live in two places again | Inconsistency | Single `Parameter` declaration is the only source; presets and configs refer to it by name |
 | User-drawn supports look as authoritative as measured ones | Misleading results or training data | Provenance on every region, shown in the window and saved in every export |
@@ -976,9 +1011,10 @@ After that, see section 16.
 
 | Decision | Choice | Why |
 |---|---|---|
-| Window toolkit | **PySide6 (Qt) + PyVista (VTK)**, desktop, same process as SOFA | Live updates without streaming; VTK is built for medical meshes; mature and open source. The window is the outermost adapter, so a later move (e.g. to 3D Slicer or a browser) rewrites only `app/`. |
+| Window toolkit | **PySide6 (Qt) + PyVista (VTK)**, desktop; SOFA in a separate physics process (below) | Live updates without streaming; VTK is built for medical meshes; mature and open source. The window is the outermost adapter, so a later move (e.g. to 3D Slicer or a browser) rewrites only `app/`. |
 | Repository | Its own public repository, github.com/KhoaLeQuangMinh/SimulationApp | No patient-derived data, cache or runs are ever committed (`.gitignore`); nothing from LLR-LUS |
 | Licence | **MIT** | Anyone may reuse the code with credit. TotalSegmentator data (CC BY 4.0) is credited in the README. |
+| Where the physics runs | **A separate process** (decided in M5) | SOFA holds Python's global lock while it steps (another thread got 4 % of its time), so a thread would freeze the window. A process keeps the window responsive and survives a SOFA crash. |
 | Old scripts | `registration-coding/scene/` stays unchanged until the app reproduces today's results (acceptance table), then is marked as replaced | Keeps a working reference |
 
 ---
@@ -992,3 +1028,4 @@ After that, see section 16.
 | 3 | **Tools** | Ultrasound probe, retractor, grasper as rigid moving shapes through ports on the skin; position control with force limits |
 | 4 | Patient-specific kidney fat | Fat thickness measured from the CT instead of 15 mm |
 | 5 | Moving diaphragm and wall | Toward the 45 mm movement toward the head measured in humans |
+| 6 | Contact that covers the whole surface | Replace sampled contact points by a method that also holds the surface between them (a distance field of the allowed space, or triangle-based collision), so stage 1 converges (section 8 result) |

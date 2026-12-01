@@ -1,49 +1,54 @@
-"""Window entry point (`simapp-gui`). This and cli.py are the composition roots: from M2 they create the adapters
-(SofaBackend, PipelineCaseProvider) and hand them to the Simulator. In M0 the window is empty: an empty bed in the
-3D view, the starting convention for every case (the patient lies on their back on a bed)."""
+"""Window entry point (`simapp-gui`). This and cli.py are the composition roots: they create the adapters
+(PipelineCaseProvider, SofaBackend) and hand them to the parts that use them through ports.
+
+    simapp-gui [CASE_DIR] [--quality interactive|final] [--cache DIR]
+
+The physics runs in its own process (engine/session.py: serve); make_simulator builds its Simulator there.
+"""
 from __future__ import annotations
 
 import argparse
 import sys
+from functools import partial
+from pathlib import Path
 
-from simapp import __version__
-
-BED_SIZE = (0.6, 2.0, 0.08)        # width (x), length (y), thickness (z), m; room frame: z up
+from simapp.domain.types import Quality
 
 
-def build_window():
-    import pyvista as pv
-    from PySide6 import QtWidgets
-    from pyvistaqt import QtInteractor
+def make_simulator(cache: Path):
+    """The physics process's Simulator: SOFA, cases from the preparation cache, the standard modules."""
+    from simapp.case.provider import PipelineCaseProvider
+    from simapp.engine.modules.registry import default_modules
+    from simapp.engine.simulator import Simulator
+    from simapp.engine.sofa.backend import SofaBackend
+    return Simulator(SofaBackend(), PipelineCaseProvider(cache.parent, cache), default_modules())
 
-    window = QtWidgets.QMainWindow()
-    window.setWindowTitle(f"SimulationApp {__version__}")
-    view = QtInteractor(window)
-    window.setCentralWidget(view.interactor)
-    window.statusBar().showMessage("No case loaded")
-    w, length, h = BED_SIZE
-    bed = pv.Box(bounds=(-w / 2, w / 2, -length / 2, length / 2, -h, 0))
-    view.set_background("#f2f2ef")
-    view.add_mesh(bed, color="#9aa4ad", smooth_shading=True, name="bed")
-    view.add_text("No case loaded", position="upper_left", font_size=10, color="#444444")
-    view.add_axes()
-    view.camera_position = [(1.6, -0.4, 0.9), (0, 0, 0), (0, 0, 1)]   # surgeon's view: patient's right side, above
-    view.reset_camera()                                                # same direction, zoomed to fit the scene
-    window.resize(1100, 720)
-    window._view = view                                                # keep a reference for tests and closing
-    return window
+
+def build_window(cache: Path = Path("cache"), off_screen: bool = False):
+    from simapp.app.main_window import MainWindow
+    from simapp.app.sim_client import SimulationClient
+    from simapp.case.provider import PipelineCaseProvider
+    from simapp.engine.modules.registry import default_modules
+    cache = Path(cache).resolve()
+    return MainWindow(lambda data_root: PipelineCaseProvider(data_root, cache), default_modules(),
+                      SimulationClient(partial(make_simulator, cache)), off_screen=off_screen)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="simapp-gui", description="SimulationApp window")
+    ap.add_argument("case_dir", nargs="?", type=Path)
+    ap.add_argument("--quality", choices=[q.value for q in Quality], default=Quality.INTERACTIVE.value)
+    ap.add_argument("--cache", type=Path, default=Path("cache"))
     ap.add_argument("--close-after", type=float, help="close automatically after this many seconds (smoke test)")
     a = ap.parse_args(argv)
     from PySide6 import QtCore, QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
-    window = build_window()
+    window = build_window(a.cache)
     window.show()
+    if a.case_dir:
+        window.open_case(a.case_dir, Quality(a.quality))
     if a.close_after:
-        QtCore.QTimer.singleShot(int(a.close_after * 1000), lambda: (window._view.close(), window.close(), app.quit()))
+        QtCore.QTimer.singleShot(int(a.close_after * 1000), window.close)
     return app.exec()
 
 

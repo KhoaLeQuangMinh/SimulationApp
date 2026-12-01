@@ -13,7 +13,8 @@ def patch_from_vertices(vertices: np.ndarray, areas: np.ndarray, selected: np.nd
     """Patch made of the selected surface vertices; weights proportional to area (times an optional extra weight)."""
     w = areas[selected] * (1.0 if weight is None else weight[selected])
     total = w.sum()
-    return SurfacePatch(points=vertices[selected].copy(), weights=w / total if total > 0 else w)
+    return SurfacePatch(points=vertices[selected].copy(), weights=w / total if total > 0 else w,
+                        area=float(areas[selected].sum()))
 
 
 def patch_to_nodes(patch: SurfacePatch, nodes: np.ndarray, candidates: np.ndarray | None = None,

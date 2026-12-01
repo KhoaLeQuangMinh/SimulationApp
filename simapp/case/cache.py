@@ -9,7 +9,9 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import pickle
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +37,9 @@ class Cache:
     def store(self, case: str, step: str, key: str, value: Any) -> None:
         p = self._path(case, step, key)
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
+        # A temporary file per writer: processes preparing the same case at once never share one; the last
+        # complete write wins (the contents are identical)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         with gzip.open(tmp, "wb", compresslevel=1) as f:
             pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
-        tmp.replace(p)                       # never leave a half-written entry
+        tmp.replace(p)                       # atomic: never leave a half-written entry

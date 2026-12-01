@@ -201,6 +201,7 @@ class RegionsStep(_Step):
     name = "regions"
     requires = ("liver_surface", "labels", "frame")
     per_quality = True
+    version = "2"          # patches carry their surface area
 
     def parameters(self):
         d = RegionSettings()

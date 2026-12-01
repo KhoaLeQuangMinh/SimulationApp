@@ -22,6 +22,19 @@ def displacement(positions: np.ndarray, reference: np.ndarray) -> DisplacementSt
     return DisplacementStats(float(d.max()), float(d.mean()), float(np.percentile(d, 95)))
 
 
+def mean_shift(positions: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """(3,) average movement vector, m (patient frame: +x right, +y front, +z head)."""
+    return (positions - reference).mean(0)
+
+
+def describe_shift(v: np.ndarray, min_mm: float = 0.5) -> str:
+    """'4.4 mm back, 3.6 mm feet' (patient frame)."""
+    words = (("right", "left"), ("front", "back"), ("head", "feet"))
+    parts = [f"{abs(c) * 1000:.1f} mm {words[i][0] if c > 0 else words[i][1]}" for i, c in enumerate(v)
+             if abs(c) * 1000 >= min_mm]
+    return ", ".join(parts) or f"< {min_mm} mm"
+
+
 def distance_outside(points: np.ndarray, leak_map: LeakMap) -> np.ndarray:
     """(n,) distance (m) of each point outside the space the liver may occupy (0 inside)."""
     v = np.c_[points, np.ones(len(points))] @ leak_map.world_to_voxel.T

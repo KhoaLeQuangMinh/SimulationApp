@@ -36,11 +36,26 @@ Typical surgical position: head-up 20°, left-down 10°.
 
 - Frictionless contact between points on the liver surface and the boundary of the space the liver may occupy. That
   space is the abdominal cavity minus every other organ, the abdominal wall and the diaphragm, all held still.
-- **Contact points:** 1,500 at Final, spread evenly; ~300 at Interactive, weighted toward contact areas. No point is
+- **Contact points:** 3,000 at Final, spread evenly (surface vertices, then triangle centres beyond that); ~300 at Interactive, weighted toward contact areas. No point is
   placed on a fixed node, because its contact constraint would have zero compliance and the solver would divide by
   zero.
 - **Known limit:** sparse points let the surface between them slip into neighbours ("leak"). With 800 points and no
   surrounding support, 8.6 % of the surface leaked by more than 3 mm.
+- **Known limit: point contact doesn't converge.** In surgery stage 1, doubling the contact points keeps changing the
+  result instead of settling (M3 convergence check, `runs/convergence-*.json`):
+
+  | Contact points | Mean movement from the CT | Rigid leak | Change from the row above (mean / p95) |
+  |---|---|---|---|
+  | 1,500 | 7.96 mm | 1.97 % | |
+  | 3,000 | 7.17 mm | 1.17 % | 1.12 / 2.72 mm |
+  | 6,000 | 5.94 mm | 0.73 % | 1.35 / 3.42 mm |
+
+  Accepted as approximate (decision in M3): Final uses 3,000 points, and contact-dominated scenarios carry an
+  uncertainty of about **±1.5 mm mean and ±3.5 mm p95** from contact discretisation alone. The supine check isn't
+  affected (0.13 mm p95 between 1,500 and 3,000), and the mesh is converged (6 mm vs 8 mm elements: ≤ 0.93 mm p95).
+  This is smaller than the model's physical uncertainties (the gas volume alone changes the surgical result from 3.6
+  to 6.3 mm mean between 0.75 and 3 L, and the diaphragm shift of section 8 is not modelled). A contact method that covers the surface between points (a
+  distance field of the allowed space, or triangle-based collision) is on the roadmap.
 
 ## 5. Support from the surrounding contents
 
@@ -97,10 +112,11 @@ thickness should come from the patient's CT.
 | Neighbours are rigid (except stomach and kidney fat) | – | All deformation goes into the liver |
 | Tilt alone barely moves the liver | The whole bowel pack and the diaphragm shift with tilt in reality | Tilt without CO2 is underestimated |
 | Single liver stiffness | Cirrhosis and steatosis change it | No disease variation yet |
+| Point contact doesn't converge | Section 4: stage 1 changes by 1.1–1.4 mm mean per doubling of contact points | ±1.5 mm mean, ±3.5 mm p95 in contact-dominated scenarios |
 
 **For comparison:**
 - Laparoscopic anterior surface deformation measured in 25 patients: 7.7–12.6 mm at 14 mmHg (Heiselman et al., J Med
   Imaging 2018).
 - Liver position change from native state to pneumoperitoneum in pigs: 14.6 ± 0.9 mm (Surg Endosc 2023,
   PMC10881715).
-- Our surgical stage 1, relative to supine: 7.6 mm mean, 17.2 mm p95, 21.0 mm max.
+- Our surgical stage 1, relative to supine: 6.4 mm mean, 15.7 mm p95, 18.6 mm max (3,000 contact points; 7.6, 17.2 and 21.0 mm at 1,500).

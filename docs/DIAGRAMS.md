@@ -21,12 +21,18 @@ adapters and hand them in. Tests hand in fakes instead.
 ```mermaid
 classDiagram
     direction LR
+    class SimulationSession {
+        +apply(command)
+        +tick()
+        publishes Frame
+    }
     class Simulator {
         -backend : PhysicsBackend
         -cases : CaseProvider
         -registry : ModuleRegistry
-        +submit(command)
-        +run_loop()
+        +build(values)
+        +step()
+        +state() SimState
     }
     class PhysicsBackend {
         <<interface>>
@@ -68,6 +74,7 @@ classDiagram
     }
     class ModuleRegistry
 
+    SimulationSession --> Simulator : drives (physics process)
     Simulator --> PhysicsBackend : uses
     Simulator --> CaseProvider : uses
     Simulator --> ModuleRegistry : uses
@@ -190,10 +197,8 @@ classDiagram
     class Run
     class Pause
     class Reset
-    class SetParam {
-        +module
-        +name
-        +value
+    class SetValues {
+        +changes
     }
     class ApplyPreset {
         +name
@@ -226,7 +231,7 @@ classDiagram
     Command <|.. Run
     Command <|.. Pause
     Command <|.. Reset
-    Command <|.. SetParam
+    Command <|.. SetValues
     Command <|.. ApplyPreset
     Command <|.. TakeSnapshot
     Command <|.. SetReference
@@ -301,27 +306,53 @@ classDiagram
 
 ### 1.5 User interface
 
-The window never touches SOFA. It sends commands to the worker and draws the `SimState` copies it receives.
+The window never touches SOFA. It sends commands to the physics process and draws the Frames it receives (engine/session.py; a process, not a thread, because SOFA holds Python's global lock while it steps).
 
 ```mermaid
 classDiagram
     direction LR
     class MainWindow
-    class SimulationWorker {
-        <<QThread>>
+    class SimulationClient {
+        <<window side>>
         +submit(command)
-        signal state_ready(SimState)
-        signal progress(step, fraction)
-        signal error(message)
+        signal frame(Frame)
+        signal stopped(message)
     }
+    class PhysicsProcess {
+        <<process>>
+        serve(commands, frames)
+    }
+    class SimulationSession
     class Simulator
     class Viewport {
+        +show_case(case)
         +set_view(name)
-        +set_cutaway(fraction)
+        +set_cutaway(height)
+        +set_tilt(head_up, left_down)
+        +set_table_tilts(on)
+        +set_layer_visible(name, on)
     }
-    class AnatomyLayer
-    class LiverLayer {
+    class Frames {
+        <<pure, no Qt>>
+        +patient_to_room(head_up, left_down)
+        +camera(view, rotation)
+        +cut_plane(rotation, height)
+    }
+    class AnatomyActors {
+        +add_anatomy(case)
+    }
+    class LiverView {
         +update(positions, scalars)
+        +set_ct_shape_visible(on)
+    }
+    class CaseLoader {
+        <<QThread>>
+        signal progress(step, fraction)
+        signal loaded(PreparedCase)
+        signal failed(message)
+    }
+    class CaseProvider {
+        <<port>>
     }
     class OverlayLayer {
         +draw(overlay_specs)
@@ -362,13 +393,18 @@ classDiagram
     SupportsPanel *-- SupportEditorPanel
     SupportEditorPanel --> SurfacePicker
     SurfacePicker --> Viewport : reads clicks on the liver
-    SupportEditorPanel ..> SimulationWorker : AddRegion / EditRegion / RemoveRegion
-    MainWindow --> SimulationWorker : commands / states
-    SimulationWorker --> Simulator : owns, same thread
-    Viewport *-- AnatomyLayer
-    Viewport *-- LiverLayer
+    SupportEditorPanel ..> SimulationClient : AddRegion / EditRegion / RemoveRegion
+    MainWindow --> SimulationClient : commands / frames
+    SimulationClient --> PhysicsProcess : two queues
+    PhysicsProcess *-- SimulationSession
+    SimulationSession --> Simulator : owns
+    MainWindow --> CaseLoader : opens a case
+    CaseLoader --> CaseProvider : prepare(), off the UI thread
+    Viewport --> Frames
+    Viewport *-- AnatomyActors
+    Viewport *-- LiverView
     Viewport *-- OverlayLayer
-    LiverLayer --> ColorMaps
+    LiverView --> ColorMaps
 ```
 
 ### 1.6 Data types (domain, plain data)

@@ -70,3 +70,20 @@ def test_other_orientations_load_into_the_standard_frame(tmp_path):
     cb = b.to_world(np.argwhere(b.mask("liver")).mean(0)[None])[0]
     assert np.allclose(ca, cb, atol=1e-6)
     assert np.allclose(b.affine[:3, :3], np.diag(np.diag(b.affine)[:3])) and (np.diag(b.affine)[:3] > 0).all()
+
+
+def test_concurrent_cache_writers_do_not_collide(tmp_path):
+    import multiprocessing as mp
+
+    from simapp.case.cache import Cache
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(4) as pool:
+        pool.starmap(_store, [(str(tmp_path), i) for i in range(8)])
+    c = Cache(tmp_path)
+    assert c.load("case", "step", "key")["n"] in range(8)
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def _store(root, i):
+    from simapp.case.cache import Cache
+    Cache(root).store("case", "step", "key", {"n": i, "data": list(range(100000))})
