@@ -36,3 +36,4 @@ class SimState:
     metrics: dict[str, Metric] = field(default_factory=dict)
     overlays: tuple[OverlaySpec, ...] = ()
     diagnostics: dict[str, Any] = field(default_factory=dict)   # per-module extras (dry mask, active nodes, ...)
+    volume_positions: np.ndarray | None = None    # (n, 3) m, every node of the tetrahedral mesh (training export)

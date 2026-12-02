@@ -12,6 +12,7 @@ data/
 *.msh
 *.vtk
 *.vtu
+*.vtp
 *.blend
 
 # Python

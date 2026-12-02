@@ -191,4 +191,5 @@ class Simulator:
                 m.update(mod.metrics(None, self.case, self.values))
             if isinstance(mod, OverlayProvider):
                 overlays += mod.overlays(None, self.case, self.values)
-        return SimState(self.time, s, self.max_speed, self.settled, m, tuple(overlays), dict(self._shared))
+        return SimState(self.time, s, self.max_speed, self.settled, m, tuple(overlays), dict(self._shared),
+                        self._last_good.copy())

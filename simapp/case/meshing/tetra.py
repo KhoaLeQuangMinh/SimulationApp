@@ -15,9 +15,13 @@ class MeshingError(RuntimeError):
     pass
 
 
-def tetrahedralise(vertices: np.ndarray, triangles: np.ndarray, size: float) -> tuple[np.ndarray, np.ndarray]:
+def tetrahedralise(vertices: np.ndarray, triangles: np.ndarray, size: float, min_size: float | None = None,
+                   algorithm: int = 1, remove_slivers: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Tetrahedra filling a closed surface. Units are the surface's (metres here); `size` is the target edge length.
-    Returns (nodes, tetrahedra) with every tetrahedron positively oriented."""
+    Returns (nodes, tetrahedra) with every tetrahedron positively oriented.
+
+    For a surface much finer than `size` (the training-export volume), give min_size below the surface's triangle
+    size, algorithm 10 (gmsh's HXT) and remove_slivers: otherwise the mismatch leaves flattened tetrahedra."""
     import gmsh
     with tempfile.TemporaryDirectory() as tmp:
         stl, msh = Path(tmp) / "surface.stl", Path(tmp) / "volume.msh"
@@ -32,10 +36,12 @@ def tetrahedralise(vertices: np.ndarray, triangles: np.ndarray, size: float) -> 
             loop = gmsh.model.geo.addSurfaceLoop([e[1] for e in surfaces])
             gmsh.model.geo.addVolume([loop])
             gmsh.model.geo.synchronize()
-            gmsh.option.setNumber("Mesh.MeshSizeMin", size * 0.6)
+            gmsh.option.setNumber("Mesh.MeshSizeMin", size * 0.6 if min_size is None else min_size)
             gmsh.option.setNumber("Mesh.MeshSizeMax", size)
-            gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+            gmsh.option.setNumber("Mesh.Algorithm3D", algorithm)
             gmsh.option.setNumber("Mesh.Optimize", 1)
+            if remove_slivers:
+                gmsh.option.setNumber("Mesh.OptimizeNetgen", 1)
             gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
             gmsh.model.mesh.generate(3)
             gmsh.write(str(msh))

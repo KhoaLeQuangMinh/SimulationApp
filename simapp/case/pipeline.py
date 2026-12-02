@@ -32,7 +32,8 @@ class Pipeline:
                 s = self.steps[name]
                 keys[name] = make_key(case=fingerprint, step=name, version=f"{STEP_CODE_VERSION}.{s.version}",
                                       quality=quality.value if s.per_quality else None,
-                                      params={p.key: values[p.key] for p in s.parameters()},
+                                      params={**{p.key: values[p.key] for p in s.parameters()},
+                                              **{k: values[k] for k in getattr(s, "uses", ())}},
                                       inputs={r: key(r) for r in s.requires})
             return keys[name]
 

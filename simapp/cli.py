@@ -75,13 +75,12 @@ def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path
     import time
 
     from simapp.case.provider import PipelineCaseProvider
-    from simapp.domain.types import CaseRef, Quality
+    from simapp.domain.types import Quality
     from simapp.engine.modules.registry import default_modules
     from simapp.engine.presets import PRESETS
-    from simapp.engine.scenario import ScenarioRunner
     from simapp.engine.simulator import InvalidScenario, Simulator, Unstable
     from simapp.engine.sofa.backend import SofaBackend
-    from simapp.io.runs import FileReferenceStore, save_run
+    from simapp.io.runs import RunRequest, run_preset
 
     if preset not in PRESETS:
         print(f"unknown preset '{preset}'; see `simapp presets`")
@@ -96,7 +95,6 @@ def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path
     if unknown:
         print(f"unknown settings: {', '.join(sorted(unknown))}")
         return 2
-    sim.load(CaseRef(case_dir.name, case_dir), Quality(quality))
     t0 = time.time()
 
     def report(s):
@@ -109,14 +107,14 @@ def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path
         print(f"reference '{name}': {'reused' if cached else 'running first'}", flush=True)
 
     try:
-        run = ScenarioRunner(sim, FileReferenceStore(out)).run(preset, overrides, report, reference)
+        folder, run = run_preset(sim, RunRequest(case_dir, Quality(quality), preset, overrides), out, report,
+                                 reference)
     except InvalidScenario as e:
         print("cannot run:", e)
         return 1
     except Unstable as e:
         print(e)
         return 1
-    folder = save_run(out, sim.case, run, time.time() - t0)
     for k, m in run.state.metrics.items():
         pct = k in ("rigid_leak", "buoyancy", "in_gas")
         v = m.value * 1000 if m.unit == "m" else (m.value * 100 if pct else m.value)

@@ -7,26 +7,35 @@ commands and draws the frames it gets back; it never touches SOFA.
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from simapp import __version__
+from simapp.app.background import BackgroundTask
 from simapp.app.case_loader import CaseLoader
 from simapp.app.panels.param_panel import ParamPanel
 from simapp.app.panels.readout import ReadoutPanel
 from simapp.app.panels.run_bar import RunBar
 from simapp.app.panels.scene_panel import ScenePanel
+from simapp.app.panels.snapshots_panel import SnapshotsPanel
 from simapp.app.panels.supports_panel import SupportsPanel
 from simapp.app.viewport import frames
+from simapp.app.viewport.colormaps import difference_colouring, displacement_colouring
 from simapp.app.viewport.viewport import Viewport
+from simapp.domain.metrics import describe_shift
 from simapp.domain.params import Parameter, ParamKind, ParamValues
-from simapp.domain.types import CaseRef, PreparedCase, Quality
+from simapp.domain.types import CaseRef, Mesh, PreparedCase, Quality
 from simapp.engine import changes
 from simapp.engine.commands import Build, LoadCase, Pause, Reset, Run, SetValues
 from simapp.engine.presets import PRESETS
 from simapp.engine.session import Frame, Status
+from simapp.io.export import export_snapshot
+from simapp.io.runs import RunRequest
+from simapp.io.snapshots import Snapshot, SnapshotStore, compare, from_frame, from_run
+from simapp.io.training_export import export_training_sample
 from simapp.ports.case_provider import CaseProvider
 
 ProviderFactory = Callable[[Path], CaseProvider]          # data root -> provider
@@ -46,9 +55,15 @@ class MainWindow(QtWidgets.QMainWindow):
     case_shown = QtCore.Signal(object)                    # PreparedCase, after it is on screen
     frame_shown = QtCore.Signal(object)                   # Frame, after it is drawn
 
-    def __init__(self, provider_for: ProviderFactory, modules: list, client, off_screen: bool = False):
+    def __init__(self, provider_for: ProviderFactory, modules: list, client, final_job=None,
+                 runs_root: Path = Path("runs"), off_screen: bool = False):
         super().__init__()
         self.provider_for, self.modules, self.client = provider_for, modules, client
+        self.final_job, self.runs_root = final_job, Path(runs_root)
+        self.store = SnapshotStore()
+        self.reference_index: int | None = None
+        self.training_dir: Path | None = None             # chosen once per session
+        self._tasks: list[BackgroundTask] = []
         self.ref: CaseRef | None = None
         self.quality = Quality.INTERACTIVE
         self.case: PreparedCase | None = None
@@ -77,7 +92,13 @@ class MainWindow(QtWidgets.QMainWindow):
         v.setSpacing(0)
         v.addWidget(self.viewport.widget, 1)
         v.addWidget(self.run_bar)
-        right = scroll(self.readout)
+        self.snapshots = SnapshotsPanel(self.store)
+        right = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        right.addWidget(scroll(self.readout))
+        right.addWidget(self.snapshots)
+        right.setStretchFactor(0, 3)
+        right.setStretchFactor(1, 2)
+        right.setSizes([520, 380])
         right.setMinimumWidth(300)
         splitter = QtWidgets.QSplitter()
         for w in (self.tabs, centre, right):
@@ -97,6 +118,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.run_bar.reset.connect(self.reset)
         self.client.frame.connect(self._on_frame)
         self.client.stopped.connect(self._on_physics_stopped)
+        self.snapshots.take.connect(self.take_snapshot)
+        self.snapshots.show_one.connect(self.show_snapshot)
+        self.snapshots.compare.connect(self.compare_snapshots)
+        self.snapshots.reference.connect(self.set_reference)
+        self.snapshots.export.connect(self.export_snapshot)
+        self.snapshots.training.connect(self.add_to_training_set)
+        self.snapshots.delete.connect(self.delete_snapshot)
+        self.snapshots.renamed.connect(self._rename_snapshot)
+        self.snapshots.live.connect(self.back_to_live)
+        self.run_bar.compute_final.connect(self.compute_final)
+        self.run_bar.final_button.setEnabled(final_job is not None)
+        if final_job is not None:
+            self.run_bar.cancel_final.connect(final_job.cancel)
+            final_job.phase.connect(lambda text: self.run_bar.final_step(phase=text))
+            final_job.progress.connect(lambda f: self.run_bar.final_step(fraction=f))
+            final_job.finished.connect(self._final_done)
+            final_job.failed.connect(self._final_failed)
         self.client.start()                               # loading SOFA takes a few seconds: start it now
         self.resize(1500, 900)
 
@@ -138,8 +176,13 @@ class MainWindow(QtWidgets.QMainWindow):
         act.setShortcut(QtGui.QKeySequence.Open)
         act.triggered.connect(self.choose_case)
         file.addAction(act)
+        choose = QtGui.QAction("Training dataset folder…", self)
+        choose.triggered.connect(lambda: self.choose_training_folder(force=True))
+        file.addAction(choose)
         sim = self.menuBar().addMenu("Simulation")
-        for label, key, slot in (("Run / pause", "Space", self.toggle_run), ("Reset to the CT shape", "R", self.reset)):
+        for label, key, slot in (("Run / pause", "Space", self.toggle_run), ("Reset to the CT shape", "R", self.reset),
+                                 ("Take a snapshot", "S", self.take_snapshot),
+                                 ("Compute Final", "Ctrl+F", self.compute_final)):
             a = QtGui.QAction(label, self)
             a.setShortcut(key)
             a.triggered.connect(slot)
@@ -209,6 +252,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_loaded(self, case: PreparedCase) -> None:
         self.case, self.last = case, None
         self.viewport.show_case(case)
+        if self.reference_index is not None and not self.store[self.reference_index].fits(case):
+            self.reference_index = None                   # a reference must be on the live mesh
+        self.viewport.set_reference(self._reference_surface())
+        self.snapshots.set_showing(False)
+        self.snapshots.refresh(self.reference_index)
         self.scene.show_case()
         self._make_panels(case)
         self.readout.clear()
@@ -315,7 +363,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if panel is not None:
                     panel.set_values(frame.values)
         self.viewport.show_frame(frame)
-        self.readout.update_frame(frame, self.case)
+        self.readout.update_frame(frame, self.case, self._reference())
         self.run_bar.update_frame(frame)
         self.frame_shown.emit(frame)
 
@@ -330,7 +378,160 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage(message.splitlines()[0])
         QtWidgets.QMessageBox.warning(self, "SimulationApp", message[:2000])
 
+    # -- snapshots and Final ------------------------------------------------------------------------------------
+    def _reference(self) -> Snapshot | None:
+        return None if self.reference_index is None else self.store[self.reference_index]
+
+    def _reference_surface(self):
+        r = self._reference()
+        return None if r is None else r.surface
+
+    def take_snapshot(self) -> None:
+        f = self.last
+        if self.case is None or f is None:
+            return
+        label = f"{self.preset}, t = {f.time:.1f} s" + (", settled" if f.status is Status.SETTLED else "")
+        self.store.add(from_frame(label, self.case, f, self.preset, PRESETS[self.preset].description))
+        self.snapshots.refresh(self.reference_index)
+        self.statusBar().showMessage(f"Snapshot taken: {label}")
+
+    def show_snapshot(self, index: int) -> None:
+        s, r = self.store[index], self._reference()
+        if r is not None and r is not s and r.same_mesh(s):
+            c = displacement_colouring(s.surface, r.surface, self.viewport.colour_options.auto_scale,
+                                       f"From {r.label} (mm)")
+        else:
+            c = displacement_colouring(s.surface, s.rest, self.viewport.colour_options.auto_scale,
+                                       "Displacement (mm)")
+        self.viewport.show_surface(Mesh(s.surface, s.triangles), c, outline=Mesh(s.rest, s.triangles))
+        self.snapshots.set_showing(True)
+        m = s.summary["metrics"]
+        self.snapshots.details.setText(
+            f"Showing {s.label} ({s.quality.value}, t = {s.summary['time']:.1f} s"
+            f"{', settled' if s.summary['settled'] else ''}): movement from the CT shape max "
+            f"{m['max_displacement']['value'] * 1000:.1f} mm, mean {m['mean_displacement']['value'] * 1000:.1f} mm. "
+            "The CT shape is the faint wireframe.")
+
+    def compare_snapshots(self, first: int, second: int) -> None:
+        a, b = self.store[first], self.store[second]
+        diff, by_region = compare(a, b)
+        c = difference_colouring(diff.per_point, self.viewport.colour_options.auto_scale,
+                                 "Difference (mm)")
+        self.viewport.show_surface(Mesh(a.surface, a.triangles), c, outline=Mesh(b.surface, b.triangles))
+        self.snapshots.set_showing(True)
+        how = "point to point" if diff.point_to_point else "each point to the other surface (different meshes)"
+        top = sorted(by_region.items(), key=lambda kv: -kv[1])[:3]
+        shift = f" Mean shift: {describe_shift(diff.shift)}." if diff.shift is not None else ""
+        self.snapshots.details.setText(
+            f"{a.label} against {b.label} (the wireframe), {how}: mean {diff.mean * 1000:.1f} mm, "
+            f"95th percentile {diff.p95 * 1000:.1f} mm, max {diff.max * 1000:.1f} mm.{shift} Most different: "
+            + ", ".join(f"{name} {v * 1000:.1f} mm" for name, v in top) + ".")
+
+    def back_to_live(self) -> None:
+        self.viewport.back_to_live()
+        self.snapshots.set_showing(False)
+        self.snapshots.details.setText("")
+
+    def set_reference(self, index: int) -> None:
+        if index >= 0 and (self.case is None or not self.store[index].fits(self.case)):
+            QtWidgets.QMessageBox.information(
+                self, "SimulationApp", "A reference for the live simulation must be a snapshot of this case at the "
+                f"same quality level ({self.quality.value}). Snapshots of other levels can still be compared.")
+            return
+        self.reference_index = None if index < 0 else index
+        self.viewport.set_reference(self._reference_surface())
+        self.snapshots.refresh(self.reference_index)
+        if self.last is not None:
+            self.readout.update_frame(self.last, self.case, self._reference())
+
+    def export_snapshot(self, index: int) -> None:
+        s = self.store[index]
+        parent = self.choose_export_folder()
+        if parent is None:
+            return
+        name = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in s.label)[:60]
+        folder = export_snapshot(s, Path(parent) / f"{time.strftime('%Y%m%d-%H%M%S')}_{name}")
+        self.statusBar().showMessage(f"Exported {s.label} to {folder}")
+
+    def choose_export_folder(self) -> Path | None:
+        default = self.runs_root / "exports"
+        default.mkdir(parents=True, exist_ok=True)
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Export the snapshot into this folder", str(default))
+        return Path(d) if d else None
+
+    def choose_training_folder(self, force: bool = False) -> Path | None:
+        if self.training_dir is None or force:
+            default = self.runs_root / "training"
+            default.mkdir(parents=True, exist_ok=True)
+            d = QtWidgets.QFileDialog.getExistingDirectory(self, "Training dataset folder (samples 000000, 000001, …)",
+                                                           str(self.training_dir or default))
+            if d:
+                self.training_dir = Path(d)
+        return self.training_dir
+
+    def add_to_training_set(self, index: int) -> BackgroundTask | None:
+        """Write the snapshot as the next sample of the training dataset (io/training_export.py)."""
+        s = self.store[index]
+        if s.nodes_moved is None or self.ref is None or s.case != self.ref.name:
+            QtWidgets.QMessageBox.information(
+                self, "SimulationApp", "Training samples need a snapshot of the open case taken with this version "
+                "(it records how the whole liver volume moved).")
+            return None
+        dataset = self.choose_training_folder()
+        if dataset is None:
+            return None
+        provider, ref, prepare = self.provider_for(self.ref.path.parent), self.ref, dict(self.prepare_values)
+        task = BackgroundTask(lambda: export_training_sample(s, provider.full_resolution(ref, prepare), dataset))
+        task.done.connect(lambda folder: self.statusBar().showMessage(f"Training sample written: {folder}"))
+        task.failed.connect(lambda msg: self._error(f"Could not write the training sample: {msg}"))
+        task.finished.connect(lambda: self._tasks.remove(task) if task in self._tasks else None)
+        self._tasks.append(task)
+        self.statusBar().showMessage(f"Writing {s.label} to the training set {dataset}…")
+        task.start()
+        return task
+
+    def delete_snapshot(self, index: int) -> None:
+        if self.reference_index is not None:
+            if index == self.reference_index:
+                self.set_reference(-1)
+            elif index < self.reference_index:
+                self.reference_index -= 1
+        self.store.remove(index)
+        self.snapshots.refresh(self.reference_index)
+
+    def _rename_snapshot(self, index: int, label: str) -> None:
+        if label.strip():
+            self.store[index].label = label.strip()
+        self.snapshots.refresh(self.reference_index)
+
+    def compute_final(self) -> None:
+        if self.case is None or self.final_job is None or self.final_job.running:
+            return
+        preset = self._preset_values(self.preset)
+        overrides = {k: v for k, v in self.values.items() if preset.get(k) != v}
+        self.final_job.start(RunRequest(self.ref.path, Quality.FINAL, self.preset, overrides,
+                                        dict(self.prepare_values)))
+        self._final_label = self.preset + (f" (+{len(overrides)} changed)" if overrides else "")
+        self.run_bar.final_started()
+        self.statusBar().showMessage(f"Computing {self._final_label} at Final quality in the background…")
+
+    def _final_done(self, folder: str) -> None:
+        self.run_bar.final_ended()
+        self.store.add(from_run(Path(folder), f"Final: {self._final_label}"))
+        self.snapshots.refresh(self.reference_index)
+        self.statusBar().showMessage(f"Final result added as a snapshot (saved in {folder})")
+
+    def _final_failed(self, message: str) -> None:
+        self.run_bar.final_ended()
+        self.statusBar().showMessage(f"Compute Final: {message}")
+        if message != "cancelled":
+            QtWidgets.QMessageBox.warning(self, "SimulationApp", f"Compute Final failed: {message}")
+
     def closeEvent(self, event) -> None:
+        if self.final_job is not None:
+            self.final_job.cancel()
+        for task in list(self._tasks):
+            task.wait()
         if self._loader and self._loader.isRunning():
             self._loader.wait()
         self.client.stop()

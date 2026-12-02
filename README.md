@@ -4,11 +4,11 @@ A desktop application that rebuilds a patient's abdomen from a CT scan and simul
 in laparoscopic surgery: patient position, CO2, the organs around it and the ligaments that hold it. You adjust the
 forces and see the result live in 3D.
 
-**Status:** milestone M5 (live simulation). A case is prepared once and cached, then simulated in the window
+**Status:** milestone M6 (snapshots and Final). A case is prepared once and cached, then simulated in the window
 (`simapp-gui`) or from the command line (`simapp run <case_dir> --preset NAME`; `simapp presets` lists them): liver
 material, gravity and patient position, collision, support from the surrounding contents, CO2, and the liver's
-supports (IVC, bare area, ligaments, soft neighbours) with the surgical stages. Snapshots, comparison and export
-arrive in M6. See
+supports (IVC, bare area, ligaments, soft neighbours) with the surgical stages. States can be kept as snapshots,
+compared, exported, and recomputed at Final quality in the background. See
 [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/DIAGRAMS.md](docs/DIAGRAMS.md) for the design diagrams, and
 [docs/MODEL.md](docs/MODEL.md) for every physical assumption and its source.
 
@@ -64,6 +64,17 @@ built at the CT shape with the "supine-check" preset, ready to run.
 - Left, **Supports**: each support region with its kind and source, an on/off switch (unticked = cut), its
   stiffness, and Show to highlight it on the liver.
 - Right: the measurements and the mean movement of each part of the liver surface.
+- Right, **Snapshots**: Take (S) keeps the live state. Show displays one instead of the live liver. Compare (select
+  two) colours the first by how far it is from the second: point to point on the same mesh, or to the other surface
+  across quality levels. Use as reference measures the live displacement from a snapshot instead of the CT shape.
+  Export writes the meshes (PLY, metres, liver-centred; `summary.json` gives the CT position), the arrays and the
+  summary with where each part came from.
+- **Add to training set** (Snapshots): writes the snapshot as the next sample (000000, 000001, …) of a training
+  dataset in the layout of PIVOTS: pre-operative and intraoperative volumes with the displacement, the liver surface at
+  the CT's full resolution before and after, and the rotations (the liver's own rigid motion, the table tilt, a random
+  pose) in `transforms.json`. The dataset folder is chosen once (File > Training dataset folder…).
+- **Compute Final** (under the 3D view): runs the current settings at Final quality in the background. This is the
+  same run as `simapp run`, saved in `runs/`, and the result appears as a snapshot. You can keep exploring meanwhile.
 - The physics runs in its own process, so the window stays responsive while it computes. A case not yet prepared
   at a quality level is prepared in the background (a few minutes the first time).
 

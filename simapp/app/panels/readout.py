@@ -41,6 +41,15 @@ class ReadoutPanel(QtWidgets.QWidget):
         self.region_form = QtWidgets.QFormLayout()
         self.region_form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
         lay.addLayout(self.region_form)
+        self.reference_title = QtWidgets.QLabel()
+        self.reference_title.setStyleSheet("font-weight: 600; margin-top: 10px")
+        self.reference_title.setWordWrap(True)
+        lay.addWidget(self.reference_title)
+        self.reference_form = QtWidgets.QFormLayout()
+        self.reference_form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+        lay.addLayout(self.reference_form)
+        self.reference_rows: dict[str, QtWidgets.QLabel] = {}
+        self.reference_title.hide()
         lay.addStretch(1)
         self.rows: dict[str, QtWidgets.QLabel] = {}
         self.region_rows: dict[str, QtWidgets.QLabel] = {}
@@ -53,12 +62,14 @@ class ReadoutPanel(QtWidgets.QWidget):
         return rows[key]
 
     def clear(self) -> None:
-        for form, rows in ((self.form, self.rows), (self.region_form, self.region_rows)):
+        for form, rows in ((self.form, self.rows), (self.region_form, self.region_rows),
+                           (self.reference_form, self.reference_rows)):
             while form.rowCount():
                 form.removeRow(0)
             rows.clear()
 
-    def update_frame(self, frame: Frame, case: PreparedCase) -> None:
+    def update_frame(self, frame: Frame, case: PreparedCase, reference=None) -> None:
+        """reference: a snapshot on the same mesh; its difference from the live shape is shown too."""
         m = frame.metrics
         keys = [k for k in ORDER if k in m] + sorted(k for k in m if k not in ORDER)
         for k in keys:
@@ -71,3 +82,20 @@ class ReadoutPanel(QtWidgets.QWidget):
             dist = np.linalg.norm(frame.surface_positions - case.liver_surface.vertices, axis=1)
         for name, mean in dm.region_means(dist, case.labels.classes, case.labels.names).items():
             self._row(self.region_form, self.region_rows, name, name).setText(f"{mean * 1000:.1f} mm")
+        self._update_reference(frame, case, reference)
+
+    def _update_reference(self, frame: Frame, case: PreparedCase, reference) -> None:
+        on = reference is not None
+        self.reference_title.setVisible(on)
+        for label in self.reference_rows.values():
+            label.setVisible(on)
+            self.reference_form.labelForField(label).setVisible(on)
+        if not on:
+            return
+        self.reference_title.setText(f"From the reference ({reference.label})")
+        now = case.liver_surface.vertices if frame.surface_positions is None else frame.surface_positions
+        d = dm.displacement(now, reference.surface)
+        values = {"max": f"{d.max * 1000:.1f} mm", "mean": f"{d.mean * 1000:.1f} mm", "p95": f"{d.p95 * 1000:.1f} mm",
+                  "shift": dm.describe_shift(dm.mean_shift(now, reference.surface))}
+        for key, label in (("max", "Max"), ("mean", "Mean"), ("p95", "95th percentile"), ("shift", "Mean shift")):
+            self._row(self.reference_form, self.reference_rows, key, label).setText(values[key])

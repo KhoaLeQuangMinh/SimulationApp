@@ -14,7 +14,7 @@ from simapp.app.viewport.anatomy import add_anatomy
 from simapp.app.viewport.layers import OPENED_BY_CUTAWAY, visible_by_default
 from simapp.app.viewport.liver import LiverView
 from simapp.app.viewport.overlays import OverlayLayer
-from simapp.domain.types import PreparedCase
+from simapp.domain.types import Mesh, PreparedCase
 
 BACKGROUND = ("#f4f3ef", "#d9dde2")      # bottom, top
 VIEW_ANGLE = 30.0                        # degrees
@@ -46,6 +46,9 @@ class Viewport:
         self._rotation = frames.FLAT
         self._preset_camera = None         # the camera as the last view preset left it
         self._legend = None                # what the legend shows now
+        self.mode = "live"                 # or "snapshot": a stored state is shown instead of the live liver
+        self.surface_view: LiverView | None = None
+        self._hidden_live: dict[str, bool] = {}
         self.on_legend = lambda colouring: None   # categories are listed by the window, not drawn in 3D
 
     @property
@@ -54,13 +57,15 @@ class Viewport:
 
     # -- case ---------------------------------------------------------------------------------------------------
     def show_case(self, case: PreparedCase) -> None:
+        self.back_to_live(render=False)
+        self.colour_options.reference = None
         if self.overlays:
             self.overlays.clear()
         self.plotter.clear_actors()
         self._remove_legend()
         self.case, self.frame = case, None
         self.actors = add_anatomy(self.plotter, case)
-        self.liver = LiverView(self.plotter, case)
+        self.liver = LiverView.of_case(self.plotter, case)
         self.actors.update(self.liver.actors())
         self.overlays = OverlayLayer(self.plotter, case.liver_surface.vertices)
         for name, actor in self.actors.items():
@@ -124,23 +129,63 @@ class Viewport:
             self.overlays.set_visible(name, on)
             self.plotter.render()
 
+    def set_reference(self, positions: np.ndarray | None) -> None:
+        """Measure the live displacement from this shape (a snapshot on the same mesh); None: from the CT shape."""
+        self.colour_options.reference = positions
+        self._recolour()
+
     def _recolour(self, render: bool = True) -> None:
         if self.liver is None:
             return
         c = self.colour_by.colouring(self.case, self.positions(), self.frame, self.colour_options)
         self.colouring = c
         self.liver.update(self.positions(), c)
-        self._show_legend(c)
+        if self.mode == "live":                   # while a snapshot is shown, the legend is the snapshot's
+            self._show_legend(c, self.liver.actor.mapper)
         if render:
             self.plotter.render()
 
-    def _show_legend(self, c: colormaps.Colouring) -> None:
+    # -- snapshots ----------------------------------------------------------------------------------------------
+    def show_surface(self, mesh: Mesh, colouring: colormaps.Colouring, outline: Mesh | None = None) -> None:
+        """Show a stored liver shape (a snapshot) instead of the live liver, coloured, with an optional second
+        shape as a faint wireframe. The live simulation carries on unseen until back_to_live()."""
+        self._remove_surface()
+        if self.mode == "live":
+            self._hidden_live = {n: bool(a.GetVisibility()) for n, a in self.liver.actors().items()}
+        for a in self.liver.actors().values():
+            a.SetVisibility(False)
+        self.surface_view = LiverView(self.plotter, mesh, self.liver.colour, name="snapshot", outline=outline,
+                                      outline_name="snapshot outline")
+        self.surface_view.set_colouring(colouring)
+        m = frames.homogeneous(self._rotation)
+        for a in self.surface_view.actors().values():
+            a.user_matrix = m
+        self.mode = "snapshot"
+        self._show_legend(colouring, self.surface_view.actor.mapper, force=True)
+        self.plotter.render()
+
+    def back_to_live(self, render: bool = True) -> None:
+        if self.mode != "snapshot":
+            return
+        self._remove_surface()
+        for name, visible in self._hidden_live.items():
+            self.liver.actors()[name].SetVisibility(visible)
+        self.mode = "live"
+        self._legend = "stale"                    # redraw the live legend
+        self._recolour(render)
+
+    def _remove_surface(self) -> None:
+        if self.surface_view is not None:
+            self.surface_view.remove()
+            self.surface_view = None
+
+    def _show_legend(self, c: colormaps.Colouring, mapper, force: bool = False) -> None:
         key = None if c.scalars is None else (c.title, c.categories, tuple(c.clim))
-        if key == self._legend:
+        if key == self._legend and not force:
             return
         self._remove_legend()
         if c.scalars is not None and not c.categories:
-            self.plotter.add_scalar_bar(c.title, mapper=self.liver.actor.mapper, n_labels=5, fmt="%.0f",
+            self.plotter.add_scalar_bar(c.title, mapper=mapper, n_labels=5, fmt="%.0f",
                                         vertical=True, position_x=0.88, position_y=0.08, height=0.4, width=0.05,
                                         color="#333333", title_font_size=14, label_font_size=12)
         self._legend = key
@@ -207,6 +252,9 @@ class Viewport:
             actor.user_matrix = m
         if self.overlays is not None:
             self.overlays.set_matrix(m)
+        if self.surface_view is not None:
+            for a in self.surface_view.actors().values():
+                a.user_matrix = m
         self._update_cut()
         if self._preset_camera is None or self._camera() == self._preset_camera:
             self.set_view(self.view)                                          # views follow the bed

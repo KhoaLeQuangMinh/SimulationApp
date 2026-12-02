@@ -15,6 +15,8 @@ class RunBar(QtWidgets.QWidget):
     run = QtCore.Signal()
     pause = QtCore.Signal()
     reset = QtCore.Signal()
+    compute_final = QtCore.Signal()
+    cancel_final = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -37,8 +39,41 @@ class RunBar(QtWidgets.QWidget):
         self.clock.setMinimumWidth(150)
         lay.addWidget(self.status, 1)
         lay.addWidget(self.clock)
+        self.final_button = QtWidgets.QPushButton("Compute Final ▸")
+        self.final_button.setToolTip("Run these settings at Final quality in the background (the command line's run) "
+                                     "and add the result as a snapshot; you can keep exploring meanwhile")
+        self.final_button.clicked.connect(self.compute_final)
+        self.final_phase = QtWidgets.QLabel()
+        self.final_phase.setStyleSheet("color: #555")
+        self.final_progress = QtWidgets.QProgressBar()
+        self.final_progress.setRange(0, 100)
+        self.final_progress.setMaximumWidth(160)
+        self.final_cancel = QtWidgets.QPushButton("Cancel")
+        self.final_cancel.clicked.connect(self.cancel_final)
+        for w in (self.final_button, self.final_phase, self.final_progress, self.final_cancel):
+            lay.addWidget(w)
+        self.final_ended()
         self.last: Status = Status.EMPTY
         self.update_frame(None)
+
+    def final_started(self) -> None:
+        self.final_button.setEnabled(False)
+        for w in (self.final_phase, self.final_progress, self.final_cancel):
+            w.show()
+        self.final_phase.setText("starting…")
+        self.final_progress.setValue(0)
+
+    def final_step(self, phase: str | None = None, fraction: float | None = None) -> None:
+        if phase is not None:
+            self.final_phase.setText(phase)
+            self.final_progress.setValue(0)
+        if fraction is not None:
+            self.final_progress.setValue(int(round(fraction * 100)))
+
+    def final_ended(self) -> None:
+        self.final_button.setEnabled(True)
+        for w in (self.final_phase, self.final_progress, self.final_cancel):
+            w.hide()
 
     def update_frame(self, frame: Frame | None) -> None:
         status = frame.status if frame else Status.EMPTY

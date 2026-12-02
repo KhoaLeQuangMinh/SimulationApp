@@ -55,6 +55,7 @@ class Frame:
     diagnostics: dict[str, Any] = field(default_factory=dict)       # e.g. "dry": surface points in gas
     message: str = ""                                  # why it is invalid / unstable / stopped
     build: int = 0                                     # counts builds: a new number = back at the CT shape
+    volume_positions: np.ndarray | None = None         # (n, 3) m, every tetrahedral node (for exports)
 
 
 def _signature(o: OverlaySpec):
@@ -194,11 +195,12 @@ class SimulationSession:
         if not force and now - self._last_publish < self.min_interval:
             return
         self._last_publish = now
-        positions, metrics, diagnostics, changed, names, t = None, {}, {}, {}, [], 0.0
+        positions, metrics, diagnostics, changed, names, t, volume = None, {}, {}, {}, [], 0.0, None
         if self._built or self.status is Status.UNSTABLE:          # unstable: the last good shape
             t = self.sim.time
             state = self.sim.state()
             positions, metrics, diagnostics = state.surface_positions, state.metrics, state.diagnostics
+            volume = state.volume_positions
             for o in state.overlays:
                 names.append(o.name)
                 sig = _signature(o)
@@ -207,7 +209,7 @@ class SimulationSession:
             for gone in set(self._sent) - set(names):
                 del self._sent[gone]
         self.publish(Frame(self.status, t, positions, metrics, dict(self.sim.values), self._sps, changed,
-                           tuple(names), diagnostics, self.message, self.builds))
+                           tuple(names), diagnostics, self.message, self.builds, volume))
 
 
 def serve(make_simulator: Callable[[], Simulator], commands, events, max_rate: float = 30.0) -> None:

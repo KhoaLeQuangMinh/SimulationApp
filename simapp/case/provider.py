@@ -13,7 +13,7 @@ from simapp.case.pipeline import Pipeline
 from simapp.case.steps import ALL_STEPS
 from simapp.domain.params import Parameter, ParamValues
 from simapp.domain.support import Provenance
-from simapp.domain.types import CaseRef, LeakMap, Mesh, PreparedCase, Quality, SurfaceLabels, TetMesh
+from simapp.domain.types import CaseRef, FullResolution, LeakMap, Mesh, PreparedCase, Quality, SurfaceLabels, TetMesh
 from simapp.ports.case_provider import Progress
 
 TARGETS = ["frame", "anatomy", "liver_surface", "liver_volume", "labels", "container", "regions", "surroundings",
@@ -42,6 +42,16 @@ class PipelineCaseProvider:
         keys = self.pipeline.keys(fingerprint(ref.path), quality, values)
         out = self.pipeline.run(ref.name, lambda: CaseVolume(ref.path), keys, quality, values, TARGETS, progress)
         return assemble(ref, quality, out)
+
+    def full_resolution(self, ref: CaseRef, values: ParamValues) -> FullResolution:
+        values = self.complete(values)
+        keys = self.pipeline.keys(fingerprint(ref.path), Quality.FINAL, values)
+        out = self.pipeline.run(ref.name, lambda: CaseVolume(ref.path), keys, Quality.FINAL, values,
+                                ["frame", "liver_surface_full", "export_volume"], lambda s, f: None)
+        centre = np.asarray(out["frame"]["centre_mm"], float)
+        s, v = out["liver_surface_full"], out["export_volume"]
+        return FullResolution(Mesh((np.asarray(s["vertices_mm"], float) - centre) / 1000.0, s["triangles"]),
+                              TetMesh(v["nodes"], v["tetrahedra"], v["surface_triangles"], v["surface_vertex_nodes"]))
 
     # -- helpers --------------------------------------------------------------------------------------------------
     def complete(self, values: ParamValues) -> ParamValues:

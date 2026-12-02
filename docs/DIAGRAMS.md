@@ -363,7 +363,17 @@ classDiagram
     }
     class ScenePanel
     class ReadoutPanel
-    class SnapshotPanel
+    class SnapshotPanel {
+        +take, show, compare
+        +use as reference, export
+        +add to training set
+    }
+    class FinalJob {
+        <<window side>>
+        +start(RunRequest)
+        +cancel()
+        signal finished(run folder)
+    }
     class RunBar
     class SupportsPanel {
         +list regions
@@ -388,6 +398,8 @@ classDiagram
     MainWindow *-- ScenePanel
     MainWindow *-- ReadoutPanel
     MainWindow *-- SnapshotPanel
+    MainWindow --> FinalJob : Compute Final
+    FinalJob ..> PhysicsProcess : a second process running the command line's run_preset
     MainWindow *-- RunBar
     MainWindow *-- SupportsPanel
     SupportsPanel *-- SupportEditorPanel
@@ -793,16 +805,18 @@ Taking snapshots, comparing and exporting are allowed in Running, Paused and Set
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Queued : ComputeFinal
-    Queued --> PreparingFinal : worker free
-    PreparingFinal --> Simulating : Final case ready (cached or prepared)
+    [*] --> PreparingFinal : Compute Final (one job at a time, its own process)
+    PreparingFinal --> Reference : the preset has a reference not stored yet
+    PreparingFinal --> Simulating : no reference, or it is stored
+    Reference --> Simulating : reference stored (runs/.references)
     Simulating --> Done : settled or max time
     Simulating --> Failed : unstable
+    Reference --> Failed : unstable
     PreparingFinal --> Failed : preparation error
-    Queued --> Cancelled : user cancels
     PreparingFinal --> Cancelled : user cancels
+    Reference --> Cancelled : user cancels
     Simulating --> Cancelled : user cancels
-    Done --> [*] : stored as snapshot
+    Done --> [*] : run folder saved (as the command line), added as a snapshot
     Failed --> [*] : error shown
     Cancelled --> [*]
 ```

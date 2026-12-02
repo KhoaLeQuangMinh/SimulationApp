@@ -58,6 +58,14 @@ class LeakMap:
 
 
 @dataclass(frozen=True)
+class FullResolution:
+    """The liver at the CT's resolution, for training data (liver-centred metres, like PreparedCase)."""
+
+    surface: Mesh                   # the CT-resolution surface (~1.5 mm)
+    volume: TetMesh                 # a tetrahedral volume whose boundary is that surface, reduced (~3.5 mm)
+
+
+@dataclass(frozen=True)
 class PreparedCase:
     """A patient, ready to simulate at one quality level. Produced by a CaseProvider; never by the engine."""
 

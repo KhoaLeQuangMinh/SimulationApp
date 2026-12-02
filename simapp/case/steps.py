@@ -19,11 +19,12 @@ from simapp.case.labelling import classify_surface
 from simapp.case.landmarks import bed_point, umbilicus
 from simapp.case.leakmap import leak_map
 from simapp.case.loader import CaseVolume
-from simapp.case.meshing.simplify import is_closed_manifold
+from simapp.case.meshing.simplify import is_closed_manifold, simplify
 from simapp.case.meshing.surface import mask_to_surface
 from simapp.case.meshing.tetra import surface_on_nodes, tetrahedralise
 from simapp.case.regions import RegionSettings, segmentation_regions
 from simapp.case.surroundings import surroundings
+from simapp.domain.geometry import orient_outward
 from simapp.domain.params import Parameter, ParamKind, ParamValues
 from simapp.domain.types import Quality
 
@@ -66,6 +67,7 @@ def _register_derived(vol: CaseVolume, inputs: dict[str, Any]) -> None:
 
 class _Step:
     requires: tuple[str, ...] = ()
+    uses: tuple[str, ...] = ()      # settings declared by another step that this step also reads (part of its key)
     per_quality = False
     version = "1"
 
@@ -145,6 +147,46 @@ class LiverSurfaceStep(_Step):
         if r is None or not is_closed_manifold(r[1]):
             raise ValueError("the liver surface is not closed; it cannot be filled with tetrahedra")
         return {"vertices_mm": r[0], "triangles": r[1]}
+
+
+class LiverSurfaceFullStep(_Step):
+    """The liver surface at the CT's own resolution (~1.5 mm; smoothed like the simulation surface, not reduced). The
+    training export carries it through the deformation: the full-resolution intraoperative mesh."""
+    name = "liver_surface_full"
+    uses = (f"{MODULE}.liver_smoothing",)
+
+    def run(self, ctx):
+        r = mask_to_surface(ctx.volume().mask("liver"), ctx.volume().to_world, 10**9,
+                            smooth=ctx.value("liver_smoothing"), keep_closed=True)
+        if r is None or not is_closed_manifold(r[1]):
+            raise ValueError("the full-resolution liver surface is not closed")
+        return {"vertices_mm": r[0], "triangles": r[1]}
+
+
+class ExportVolumeStep(_Step):
+    """A tetrahedral liver volume for training data (PIVOTS reads its outer surface and the points inside). Its
+    boundary is the full-resolution surface reduced to ~3.5 mm triangles (within 0.05 mm of it), finer than the 5 mm
+    PIVOTS resamples to; the inside grows to the element size. Built once per case; each sample moves its nodes."""
+    name = "export_volume"
+    requires = ("liver_surface_full", "frame")
+
+    def parameters(self):
+        return [_p("export_boundary_triangles", "Training volume: boundary triangles", 20000, minimum=5000,
+                   maximum=120000),
+                _p("export_element_mm", "Training volume: largest inner element", 6.0, "mm", minimum=3.0,
+                   maximum=15.0)]
+
+    def run(self, ctx):
+        full = ctx.inputs["liver_surface_full"]
+        v, f = simplify(full["vertices_mm"], full["triangles"], int(ctx.value("export_boundary_triangles")),
+                        keep_closed=True)
+        f = orient_outward(v, f)
+        v_m = (v - ctx.inputs["frame"]["centre_mm"]) / 1000.0
+        spacing = float(np.linalg.norm(v_m[f] - v_m[np.roll(f, 1, axis=1)], axis=2).mean())
+        nodes, tets = tetrahedralise(v_m, f, ctx.value("export_element_mm") / 1000.0, min_size=0.5 * spacing,
+                                     algorithm=10, remove_slivers=True)
+        tri, vertex_nodes = surface_on_nodes(v_m, f, nodes, tets)
+        return {"nodes": nodes, "tetrahedra": tets, "surface_triangles": tri, "surface_vertex_nodes": vertex_nodes}
 
 
 class LiverVolumeStep(_Step):
@@ -259,4 +301,5 @@ class LeakMapStep(_Step):
 
 ALL_STEPS: tuple[PrepStep, ...] = (FrameStep(), BodyStep(), WallStep(), DiaphragmStep(), AbdomenStep(), AnatomyStep(),
                                    LiverSurfaceStep(), LiverVolumeStep(), LabelsStep(), ContainerStep(), RegionsStep(),
-                                   SurroundingsStep(), LandmarksStep(), LeakMapStep())
+                                   SurroundingsStep(), LandmarksStep(), LeakMapStep(), LiverSurfaceFullStep(),
+                                   ExportVolumeStep())

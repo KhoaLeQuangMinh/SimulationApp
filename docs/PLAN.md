@@ -349,13 +349,15 @@ SimulationApp/
 │   │   │                       physics process (M5)
 │   │   └── simulator.py        build, step, measure (synchronous; the command line uses it directly)
 │   ├── io/
-│   │   ├── export.py           meshes (PLY/STL), states (NPZ), config + metrics (JSON), report (Markdown)
-│   │   └── snapshots.py        snapshot store (in memory, saved per session)
+│   │   ├── runs.py             run_preset (shared by the command line and Compute Final), run folders, references
+│   │   ├── export.py           a snapshot to a folder: meshes (PLY), arrays (NPZ), summary with provenance (JSON)
+│   │   └── snapshots.py        self-contained snapshots, comparison, the session's store (in memory; export saves)
 │   ├── app/                    Qt + PyVista; nothing else imports this
 │   │   ├── main.py             entry point and composition root: creates the adapters, injects them
 │   │   ├── main_window.py      layout, menus, shortcuts
 │   │   ├── sim_client.py       starts the physics process, sends commands, turns its Frames into Qt signals
 │   │   ├── case_loader.py      prepares a case in a background thread (QThread), with progress
+│   │   ├── final_job.py        Compute Final: the command line's run in its own process, with progress
 │   │   ├── viewport/
 │   │   │   ├── viewport.py     PyVista QtInteractor, camera presets, cut-away plane
 │   │   │   ├── anatomy.py      static anatomy actors, layer visibility, transparency
@@ -367,7 +369,7 @@ SimulationApp/
 │   │       ├── param_panel.py  builds controls from Parameter declarations (sliders, checkboxes, combos)
 │   │       ├── scene_panel.py  layers, cut-away, colour-by, overlays on/off
 │   │       ├── readout.py      live metrics
-│   │       ├── snapshots.py    take / name / set reference / compare / export
+│   │       ├── snapshots_panel.py take / name / use as reference / compare / export
 │   │       ├── supports.py     list of support regions: on/off, kind, stiffness, provenance (v1)
 │   │       ├── support_editor.py draw / edit / delete regions, set anchors (v1.1)
 │   │       └── run_bar.py      run, pause, reset, preset, quality, time, steps per second
@@ -669,12 +671,17 @@ The command line uses the same Simulator directly, without a session.
 
 In M5: `LoadCase`, `Build`, `SetValues`, `Run`, `Pause`, `Reset`, and `Shutdown` for the process. A preset is a
 `Build` with the preset's values. The window prepares a case through the CaseProvider before `LoadCase` (the physics
-process then loads it from the cache). Snapshot commands arrive in M6, region editing in version 1.1.
+process then loads it from the cache). Region editing arrives in version 1.1.
 
 `Run` is refused while a validity rule fails (section 3.3). The refusal names the rule and how to fix it.
 
 The UI only sends commands and listens for states. Commands are also what the command line uses, so the window and
 the batch runs cannot behave differently.
+
+**Snapshots and Compute Final (M6)** are handled by the window, not sent as commands: a snapshot copies a frame the
+window already has (a self-contained copy with its own mesh, so a Final result can be compared while the window runs at
+Interactive), and Compute Final runs the command line's `run_preset` in a second process. Its run folder is exactly
+what `simapp run` writes, so the two cannot differ (tested).
 
 `LoadCase` and `Prepare` go through the `CaseProvider` port. The Simulator calls `provider.prepare(...)` and receives a
 `PreparedCase`, forwarding progress as events. It never imports `case/`.
@@ -687,6 +694,14 @@ A reference is any snapshot. Presets that compare with supine (all the "vs supin
 - report the difference.
 
 This replaces the naming tricks in the current scripts.
+
+**Which changed settings reach the reference (M6).** A change to the model (a stiffer ligament, the material, the
+solver) applies to both runs. A change to a setting that defines the scenario, one the preset sets differently from its
+reference (the tilt, the CO2, a cut ligament), applies to the main run only, so "vs supine" stays supine.
+
+In the window, any snapshot of the same case and quality level can be made the reference: the liver's displacement
+colour and the readout then measure from it instead of from the CT shape. Two snapshots compare point to point on the
+same mesh, or point to surface across meshes (Interactive against Final).
 
 ---
 
@@ -786,6 +801,38 @@ drawn in 3D, long category names were cut off). The colours follow one scale per
 comparable.
 
 ---
+
+### 9.1 Training data for registration (M6b)
+
+The purpose of the application: find the deformation you want, then export the intraoperative mesh, the deformation
+and the rotations as synthetic training data. The target model is PIVOTS (Liu et al., Medical Image Analysis 2026),
+so a sample uses its layout and its loader reads it unchanged.
+
+**Full resolution.** The simulation runs on a coarse mesh (3,000 surface points at Final), but it computes how the
+whole volume moves. Any point inside the liver is carried along: it keeps its barycentric weights in the tetrahedron it
+lies in (`domain/deform.py`; SOFA's own barycentric mapping works the same way). On s0050 the CT's own surface (59,000
+points, ~1.5 mm) follows the simulated one to within 0.3 mm (mean) both before and after the deformation, keeps its
+volume change, and turns no triangles inside out (1 of 120,000). Built once per case and cached:
+- `liver_surface_full`: the CT-resolution surface (smoothed like the simulation surface, not reduced);
+- `export_volume`: a tetrahedral volume whose boundary is that surface reduced to ~3.5 mm (within 0.05 mm of it; PIVOTS
+  resamples surfaces to 5 mm anyway) and whose inside grows to 6 mm: ~30,000 points.
+
+**A sample** (one folder, numbered 000000, 000001, …; points in metres, CT world frame, x_f1 = x_f0 + displacement):
+
+| File | Contents |
+|---|---|
+| `liver_volume_f0.vtk` | pre-operative volume with point data `displacement` (to f1) |
+| `liver_volume_f1.vtk` | the same volume deformed: the intraoperative volume |
+| `liver_volume_preop_f0.vtk` | the pre-operative volume in a random pose (PIVOTS's "with_rigid" training); its displacement includes the pose |
+| `liver_surface_f0.vtp`, `liver_surface_f1.vtp` | the CT-resolution surface before and after: the full-resolution intraoperative mesh |
+| `transforms.json` | the rotations: the liver's own best rigid fit (rotation, translation, the non-rigid remainder), the table tilt (patient to room), the random pose (seeded); a slot for the camera |
+| `statistics.yaml` | PIVOTS's displacement statistics (with and without the pose), and how the sample was made |
+| `summary.json` | every setting, the measurements, where each part came from |
+
+About 18 MB per sample. Checked with PIVOTS's own loading steps on an s0050 sample: it splits the volume into surface
+and inside points, resamples the surface, and reads the ground-truth displacement (9.7 mm mean, as simulated). The
+partial intraoperative surfaces PIVOTS also trains on (random or camera views, clean or noisy) come with the camera
+step (section 16).
 
 ## 10. User interface
 
@@ -922,7 +969,9 @@ simapp report   runs/<run_id>                     # Markdown table like report.m
 ```
 
 - **What a run writes:** its config, the code version, library versions and the case cache key, so it can be
-  repeated.
+  repeated. Since M6 also the coordinate frame (units, axes, the liver-centred origin and its CT position), where
+  each part of the case came from, and the surface triangles with what each point touches, so a run folder can be
+  drawn and compared without its case. The window's Compute Final writes the same folder.
 - **Replacing the old scripts:** the command line replaces `scene/sim_prep.py`, `sim_gravity.py` and `sim_report.py`.
   The old scripts stay in `registration-coding` until the regression tests pass.
 
@@ -980,6 +1029,7 @@ Each milestone ends with something you can use and a check that it works.
 | M4 | Viewer | Window, 3D view, anatomy layers, cut-away, views, static liver | Looks like the Blender scene; rotates smoothly |
 | M5 | Live simulation | Physics process, run/pause/reset, generated physics panels, supports panel (switch, stiffness, provenance), live liver, colour maps, overlays, readout | Each setting can be changed while running, with a visible effect |
 | M6 | Snapshots and Final | Snapshots, compare and difference colouring, export, "Compute Final" with progress | The stage 3 vs stage 1 difference view; exported files match the command-line output |
+| M6b | Training data export | Full-resolution meshes carried through the deformation; PIVOTS layout (volumes with displacement, CT-resolution surfaces), the rotations (the liver's rigid part, the table, a random pose); "Add to training set" | A sample loads with PIVOTS's own loading steps; f0 + displacement = f1 |
 | M7 | Interactive speed and accuracy | Measure and tune the Interactive level (mesh size, contact-point count and weighted placement); `PERFORMANCE.md` with speed and the gap to Final per preset | ≥ 5 steps/s with collision on, **and** on every preset: shape difference to Final ≤ 2 mm (p95) and rigid leak ≤ 2 %. Otherwise a documented fallback (section 8) |
 | v1 | Release | README, the acceptance table re-run, tag | All of the above |
 | M8 | Support editor (v1.1) | `SurfacePicker` (point, brush, lasso, geodesic radius); editor panel; `AddRegion` / `EditRegion` / `RemoveRegion`; anchors; user-drawn provenance | A region drawn on the Interactive mesh holds the liver identically on the Final mesh; redrawing the left triangular by hand reproduces stage 1 within tolerance |
@@ -1028,4 +1078,5 @@ After that, see section 16.
 | 3 | **Tools** | Ultrasound probe, retractor, grasper as rigid moving shapes through ports on the skin; position control with force limits |
 | 4 | Patient-specific kidney fat | Fat thickness measured from the CT instead of 15 mm |
 | 5 | Moving diaphragm and wall | Toward the 45 mm movement toward the head measured in humans |
+| 0 | **Camera views and batch generation** (before the roadmap below, for the training data) | Partial intraoperative surfaces as a laparoscope at a port sees them, with noise (PIVOTS's `liver_surface_partial_*` files) and the camera pose in `transforms.json`; a batch generator sampling gas volume, tilt, stiffness and cut stage over cases |
 | 6 | Contact that covers the whole surface | Replace sampled contact points by a method that also holds the surface between them (a distance field of the allowed space, or triangle-based collision), so stage 1 converges (section 8 result) |

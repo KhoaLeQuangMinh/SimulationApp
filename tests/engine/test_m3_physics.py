@@ -112,3 +112,18 @@ def test_contact_points_can_be_denser_than_the_vertices(sim, prepared):
     many = contact_points(prepared, SceneSpec(), nv * 2, 0.01)
     assert len(few) == nv // 2 and len(many) == nv * 2
     assert len(np.unique(np.round(many, 9), axis=0)) == nv * 2              # no duplicates
+
+
+def test_scenario_overrides_stay_out_of_the_reference():
+    """A stiffer ligament is a change to the model: the reference gets it too. A steeper tilt is a change to the
+    scenario: the supine reference stays supine."""
+    from simapp.engine.modules.registry import default_modules
+    from simapp.engine.presets import PRESETS
+    from simapp.engine.scenario import reference_values
+    defaults = {p.key: p.default for m in default_modules() for p in m.parameters()}
+    ref = reference_values(defaults, PRESETS["surgery-stage2"], PRESETS["supine-check"],
+                           {"support.scale": 3.0, "position.head_up": 30.0, "co2.gas_volume": 3e-3,
+                            "support.left_triangular.enabled": False})
+    assert ref["support.scale"] == 3.0
+    assert ref["position.head_up"] == 0.0 and ref["co2.enabled"] is False
+    assert ref["support.left_triangular.enabled"] is True           # the reference is the intact liver

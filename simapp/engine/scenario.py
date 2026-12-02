@@ -1,8 +1,11 @@
 """Run a preset, and if it has a reference, compare with the reference's result (docs/PLAN.md, section 7.4).
 
-The reference is run with the same overrides as the main run (a change to the model applies to both), on the same
-case and quality level. Every run's final shape is kept in a ReferenceStore under its exact settings, so a reference
-that was already run (as a reference or on its own) isn't recomputed.
+The reference is run on the same case and quality level, with the overrides that change the model (a stiffer
+ligament applies to both runs). An override of a setting that defines the scenario (one the preset sets differently
+from its reference, such as the tilt or the CO2) applies to the main run only: the reference stays what it is.
+
+Every run's final shape is kept in a ReferenceStore under its exact settings, so a reference that was already run (as a
+reference or on its own) isn't recomputed.
 """
 from __future__ import annotations
 
@@ -60,6 +63,13 @@ class ScenarioResult:
     comparison: Comparison | None
 
 
+def reference_values(defaults: ParamValues, preset: Preset, reference: Preset, overrides: ParamValues) -> ParamValues:
+    """The reference's settings: its preset, plus the overrides that are not part of the scenario."""
+    main, ref = {**defaults, **preset.values}, {**defaults, **reference.values}
+    scenario = {k for k in main if main[k] != ref.get(k)}
+    return {**ref, **{k: v for k, v in overrides.items() if k not in scenario}}
+
+
 def reference_key(sim: Simulator, values: ParamValues) -> str:
     case = sim.case
     blob = json.dumps({"case": case.ref.name, "quality": case.quality.value, "nodes": len(case.liver_volume.nodes),
@@ -73,20 +83,25 @@ class ScenarioRunner:
 
     def run(self, name: str, overrides: ParamValues | None = None,
             on_record: Callable[[Simulator], None] | None = None,
-            on_reference: Callable[[str, bool], None] = lambda name, cached: None) -> ScenarioResult:
+            on_reference: Callable[[str, bool], None] = lambda name, cached: None,
+            on_phase: Callable[[str], None] = lambda text: None) -> ScenarioResult:
+        """on_record: every recorded frame (both runs); on_reference: whether the reference was stored already;
+        on_phase: what is running now ("reference 'supine-check'", then the preset)."""
         preset = PRESETS[name]
         overrides = overrides or {}
         reference = None
         if preset.reference:
-            ref_values = {**self.sim.defaults(), **PRESETS[preset.reference].values, **overrides}
+            ref_values = reference_values(self.sim.defaults(), preset, PRESETS[preset.reference], overrides)
             key = reference_key(self.sim, ref_values)
             reference = self.store.get(key)
             on_reference(preset.reference, reference is not None)
             if reference is None:
+                on_phase(f"reference '{preset.reference}'")
                 self.sim.build(ref_values)
-                self.sim.run()
+                self.sim.run(on_record=on_record)
                 reference = self.sim.state().surface_positions
                 self.store.put(key, reference)
+        on_phase(f"'{name}'")
         self.sim.build({**preset.values, **overrides})
         result = self.sim.run(on_record=on_record)
         state = self.sim.state()

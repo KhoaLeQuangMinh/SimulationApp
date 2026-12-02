@@ -53,6 +53,7 @@ def test_ports_can_be_implemented_by_fakes():
         def preparation_parameters(self): return []
         def is_prepared(self, ref, quality, values): return False
         def prepare(self, ref, quality, values, progress): raise NotImplementedError
+        def full_resolution(self, ref, values): raise NotImplementedError
 
     assert isinstance(FakeBackend(), PhysicsBackend)
     assert isinstance(FakeCases(), CaseProvider)

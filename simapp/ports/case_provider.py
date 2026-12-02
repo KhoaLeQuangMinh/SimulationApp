@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 from simapp.domain.params import Parameter, ParamValues
-from simapp.domain.types import CaseRef, PreparedCase, Quality
+from simapp.domain.types import CaseRef, FullResolution, PreparedCase, Quality
 
 # progress(step_name, fraction 0..1)
 Progress = Callable[[str, float], None]
@@ -28,4 +28,8 @@ class CaseProvider(Protocol):
 
     def prepare(self, ref: CaseRef, quality: Quality, values: ParamValues, progress: Progress) -> PreparedCase:
         """Prepared case at this quality level; re-runs only the preparation steps whose inputs changed."""
+        ...
+
+    def full_resolution(self, ref: CaseRef, values: ParamValues) -> FullResolution:
+        """The liver at the CT's resolution, for training data (prepared once per case, then cached)."""
         ...

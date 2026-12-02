@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from simapp.domain.gravity import table_rotation
+
 # The patient lies on their back: front faces up (room z), head along room y. A proper rotation then needs the
 # patient's right on room -x.
 FLAT = np.array([[-1.0, 0.0, 0.0],
@@ -19,23 +21,10 @@ FLAT = np.array([[-1.0, 0.0, 0.0],
                  [0.0, 1.0, 0.0]])
 
 
-def _rx(a: float) -> np.ndarray:
-    c, s = np.cos(a), np.sin(a)
-    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
-
-
-def _ry(a: float) -> np.ndarray:
-    c, s = np.cos(a), np.sin(a)
-    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
-
-
 def patient_to_room(head_up_deg: float = 0.0, left_down_deg: float = 0.0) -> np.ndarray:
-    """3x3 rotation taking patient-frame vectors to the room, with the table tilted (display mode A).
-
-    Head-up raises the head end (rotation about the room's across-bed axis); left-down lowers the patient's left side
-    (about the bed's long axis). Consistent with domain.gravity: the room's down, taken back to the patient frame, is
-    gravity_direction(head_up, left_down)."""
-    return _rx(np.radians(head_up_deg)) @ _ry(np.radians(left_down_deg)) @ FLAT
+    """3x3 rotation taking patient-frame vectors to the room, with the table tilted (display mode A); the same
+    rotation the training export records (domain.gravity.table_rotation)."""
+    return table_rotation(head_up_deg, left_down_deg)
 
 
 def homogeneous(rotation: np.ndarray) -> np.ndarray:

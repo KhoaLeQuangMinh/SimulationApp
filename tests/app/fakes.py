@@ -31,3 +31,26 @@ class InProcessClient(QtCore.QObject):
     def step(self, n: int = 1) -> None:
         for _ in range(n):
             self.session.tick()
+
+
+class FakeFinalJob(QtCore.QObject):
+    """A stand-in for FinalJob: records the request; the test decides when it finishes."""
+
+    phase = QtCore.Signal(str)
+    progress = QtCore.Signal(float)
+    finished = QtCore.Signal(str)
+    failed = QtCore.Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.requests = []
+        self.running = False
+
+    def start(self, request) -> None:
+        self.requests.append(request)
+        self.running = True
+
+    def cancel(self) -> None:
+        if self.running:
+            self.running = False
+            self.failed.emit("cancelled")

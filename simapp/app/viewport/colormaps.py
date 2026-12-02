@@ -19,6 +19,7 @@ PALETTE = ("#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b
            "#17becf")
 NONE_GREY = "#cfcfcf"
 DISPLACEMENT_MAX_MM = 20.0
+DIFFERENCE_MAX_MM = 10.0
 
 
 @dataclass(frozen=True)
@@ -34,16 +35,26 @@ class Colouring:
 class Options:
     auto_scale: bool = False
     highlight: str = ""                          # support region to single out ("" = all)
+    reference: np.ndarray | None = None          # displacement from this shape (a snapshot) instead of the CT shape
+
+
+def displacement_colouring(positions: np.ndarray, start: np.ndarray, auto: bool, title: str) -> Colouring:
+    d = np.linalg.norm(positions - start, axis=1) * 1000.0
+    top = max(float(np.percentile(d, 99)), 1.0) if auto else DISPLACEMENT_MAX_MM
+    return Colouring(d, (0.0, top), "viridis", title)
+
+
+def difference_colouring(per_point_m: np.ndarray, auto: bool, title: str) -> Colouring:
+    """A difference between two shapes: its own colour map and scale, so it is never mistaken for movement."""
+    d = per_point_m * 1000.0
+    top = max(float(np.percentile(d, 99)), 0.5) if auto else DIFFERENCE_MAX_MM
+    return Colouring(d, (0.0, top), "plasma", title)
 
 
 def region_colour(name: str) -> str:
     """The fixed colour of a support region (the automatic ones in their standard order)."""
     order = AUTOMATIC.index(name) if name in AUTOMATIC else len(AUTOMATIC) + sum(map(ord, name))
     return PALETTE[order % len(PALETTE)]
-
-
-def _distance_mm(case: PreparedCase, positions: np.ndarray) -> np.ndarray:
-    return np.linalg.norm(positions - case.liver_surface.vertices, axis=1) * 1000.0
 
 
 class Plain:
@@ -54,12 +65,14 @@ class Plain:
 
 
 class Displacement:
-    key, label = "displacement", "Displacement from the CT shape"
+    key, label = "displacement", "Displacement (from the CT shape, or the reference)"
 
     def colouring(self, case, positions, frame, options) -> Colouring:
-        d = _distance_mm(case, positions)
-        top = max(float(np.percentile(d, 99)), 1.0) if options.auto_scale else DISPLACEMENT_MAX_MM
-        return Colouring(d, (0.0, top), "viridis", "Displacement (mm)")
+        ref = options.reference
+        if ref is not None and len(ref) == len(positions):
+            return displacement_colouring(positions, ref, options.auto_scale, "From the reference (mm)")
+        return displacement_colouring(positions, case.liver_surface.vertices, options.auto_scale,
+                                      "Displacement (mm)")
 
 
 class ContactClass:
