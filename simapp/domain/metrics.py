@@ -90,6 +90,13 @@ def closest_points_on_triangles(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: 
 def surface_distance(points: np.ndarray, vertices: np.ndarray, triangles: np.ndarray, k: int = 8) -> np.ndarray:
     """(n,) distance from each point to a triangle surface: exact point-to-triangle distances over the triangles
     around each point's k nearest vertices (on a reasonably even mesh the closest triangle is always among them)."""
+    return closest_triangles(points, vertices, triangles, k)[0]
+
+
+def closest_triangles(points: np.ndarray, vertices: np.ndarray, triangles: np.ndarray, k: int = 8
+                      ) -> tuple[np.ndarray, np.ndarray]:
+    """(n,) distance from each point to a triangle surface, and (n,) the index of the nearest triangle (see
+    surface_distance)."""
     from scipy.spatial import cKDTree
     triangles = np.asarray(triangles)
     k = min(k, len(vertices))
@@ -107,7 +114,8 @@ def surface_distance(points: np.ndarray, vertices: np.ndarray, triangles: np.nda
     q = closest_points_on_triangles(points[rows], vertices[t[:, 0]], vertices[t[:, 1]], vertices[t[:, 2]])
     d = np.full(candidates.shape, np.inf)
     d[rows, cols] = np.linalg.norm(points[rows] - q, axis=1)
-    return d.min(1)
+    best = d.argmin(1)
+    return d[np.arange(len(points)), best], candidates[np.arange(len(points)), best]
 
 
 @dataclass(frozen=True)

@@ -4,11 +4,12 @@ A desktop application that rebuilds a patient's abdomen from a CT scan and simul
 in laparoscopic surgery: patient position, CO2, the organs around it and the ligaments that hold it. You adjust the
 forces and see the result live in 3D.
 
-**Status:** milestone M6 (snapshots and Final). A case is prepared once and cached, then simulated in the window
+**Status:** milestone M6c (camera views for the training data). A case is prepared once and cached, then simulated in the window
 (`simapp-gui`) or from the command line (`simapp run <case_dir> --preset NAME`; `simapp presets` lists them): liver
 material, gravity and patient position, collision, support from the surrounding contents, CO2, and the liver's
 supports (IVC, bare area, ligaments, soft neighbours) with the surgical stages. States can be kept as snapshots,
-compared, exported, and recomputed at Final quality in the background. See
+compared, exported, recomputed at Final quality in the background, and written as training samples for registration
+networks (PIVOTS's layout), with what a laparoscope sees of the liver. See
 [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/DIAGRAMS.md](docs/DIAGRAMS.md) for the design diagrams, and
 [docs/MODEL.md](docs/MODEL.md) for every physical assumption and its source.
 
@@ -69,10 +70,18 @@ built at the CT shape with the "supine-check" preset, ready to run.
   across quality levels. Use as reference measures the live displacement from a snapshot instead of the CT shape.
   Export writes the meshes (PLY, metres, liver-centred; `summary.json` gives the CT position), the arrays and the
   summary with where each part came from.
+- Left, **Camera**: a laparoscope looking at the liver from the front of the abdomen: two angles (toward the
+  patient's right, toward the feet), distance, aim, roll, field of view. It stays inside the abdominal wall the CO2
+  lifts. Show colours what it sees on the liver; Look through it makes the 3D view its view (a view key returns);
+  Through the umbilicus turns it to look from the umbilical port.
 - **Add to training set** (Snapshots): writes the snapshot as the next sample (000000, 000001, …) of a training
-  dataset in the layout of PIVOTS: pre-operative and intraoperative volumes with the displacement, the liver surface at
-  the CT's full resolution before and after, and the rotations (the liver's own rigid motion, the table tilt, a random
-  pose) in `transforms.json`. The dataset folder is chosen once (File > Training dataset folder…).
+  dataset in the layout of PIVOTS, which its loader and trainer read unchanged: pre-operative and intraoperative
+  volumes with the displacement, the liver surface at the CT's full resolution before and after, what the camera sees
+  of it (clean, and with PIVOTS's noise and holes), a random patch (PIVOTS's other kind of input), the rotations (the
+  liver's own rigid motion, the table tilt, PIVOTS's random pose) and the camera in `transforms.json`, and the
+  statistics PIVOTS's trainer selects samples with (`statistics.pkl` in the dataset folder). The camera is the Camera
+  tab's view, or a random view from the front for each sample. The dataset folder is chosen once (File > Training
+  dataset folder…).
 - **Compute Final** (under the 3D view): runs the current settings at Final quality in the background. This is the
   same run as `simapp run`, saved in `runs/`, and the result appears as a snapshot. You can keep exploring meanwhile.
 - The physics runs in its own process, so the window stays responsive while it computes. A case not yet prepared

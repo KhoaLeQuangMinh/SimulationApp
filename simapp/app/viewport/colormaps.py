@@ -18,6 +18,7 @@ from simapp.engine.modules.support import AUTOMATIC
 PALETTE = ("#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7", "#9c755f",
            "#17becf")
 NONE_GREY = "#cfcfcf"
+SEEN_ORANGE = PALETTE[1]
 DISPLACEMENT_MAX_MM = 20.0
 DIFFERENCE_MAX_MM = 10.0
 
@@ -36,6 +37,7 @@ class Options:
     auto_scale: bool = False
     highlight: str = ""                          # support region to single out ("" = all)
     reference: np.ndarray | None = None          # displacement from this shape (a snapshot) instead of the CT shape
+    seen: np.ndarray | None = None               # (n,) the vertices the laparoscope sees (Camera tab)
 
 
 def displacement_colouring(positions: np.ndarray, start: np.ndarray, auto: bool, title: str) -> Colouring:
@@ -135,5 +137,16 @@ class InContents:
                                      ("not held up (in gas, or contents off)", "#6fa8dc")))
 
 
+class SeenByCamera:
+    key, label = "camera", "Seen by the camera"
+
+    def colouring(self, case, positions, frame, options) -> Colouring:
+        seen = options.seen
+        if seen is None or len(seen) != len(positions):
+            seen = np.zeros(len(positions), bool)
+        return Colouring(np.asarray(seen, float), (0, 1), title="Camera",
+                         categories=(("not seen by the camera", NONE_GREY), ("seen by the camera", SEEN_ORANGE)))
+
+
 def default_options() -> list:
-    return [Displacement(), ContactClass(), SupportRegions(), InContents(), Plain()]
+    return [Displacement(), ContactClass(), SupportRegions(), InContents(), SeenByCamera(), Plain()]

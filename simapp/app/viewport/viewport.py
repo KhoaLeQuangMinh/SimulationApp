@@ -1,5 +1,6 @@
 """The 3D view: a PyVista QtInteractor showing one case on its bed, with layers, the cut-away, camera views, the live
-liver (coloured by a chosen quantity) and the modules' overlays.
+liver (coloured by a chosen quantity), the modules' overlays and the laparoscope (Camera tab: what it sees, and a
+view through it).
 
 Every actor holds patient-frame coordinates; one patient-to-room matrix (frames.patient_to_room) places them all in
 the room. Tilting the table (display mode A) only changes that matrix, the cut-away plane and the camera.
@@ -11,13 +12,17 @@ import vtk
 
 from simapp.app.viewport import colormaps, frames
 from simapp.app.viewport.anatomy import add_anatomy
+from simapp.app.viewport.camera_layer import CameraLayer
 from simapp.app.viewport.layers import OPENED_BY_CUTAWAY, visible_by_default
 from simapp.app.viewport.liver import LiverView
 from simapp.app.viewport.overlays import OverlayLayer
+from simapp.domain import camera as cam
+from simapp.domain.geometry import vertex_areas
 from simapp.domain.types import Mesh, PreparedCase
 
 BACKGROUND = ("#f4f3ef", "#d9dde2")      # bottom, top
 VIEW_ANGLE = 30.0                        # degrees
+PREVIEW_WIDTH = 320                      # pixels across, for what the laparoscope sees in the window
 
 
 class Viewport:
@@ -50,6 +55,15 @@ class Viewport:
         self.surface_view: LiverView | None = None
         self._hidden_live: dict[str, bool] = {}
         self.on_legend = lambda colouring: None   # categories are listed by the window, not drawn in 3D
+        self.laparoscope_values = dict(cam.DEFAULTS)
+        self.show_camera = False           # draw the laparoscope
+        self.looking = False               # the view is through the laparoscope
+        self.camera: cam.Camera | None = None
+        self.camera_seen: np.ndarray | None = None
+        self.skin: cam.FrontSkin | None = None
+        self.camera_layer = CameraLayer(self.plotter)
+        self._snapshot_mesh: Mesh | None = None
+        self.on_camera = lambda camera, seen_share: None
 
     @property
     def widget(self):
@@ -62,8 +76,12 @@ class Viewport:
         if self.overlays:
             self.overlays.clear()
         self.plotter.clear_actors()
+        self.camera_layer.actors = []
         self._remove_legend()
         self.case, self.frame = case, None
+        self.skin = cam.FrontSkin.of(case.anatomy["skin"].vertices) if "skin" in case.anatomy else None
+        self.looking = False
+        self.plotter.camera.view_angle = VIEW_ANGLE
         self.actors = add_anatomy(self.plotter, case)
         self.liver = LiverView.of_case(self.plotter, case)
         self.actors.update(self.liver.actors())
@@ -137,6 +155,8 @@ class Viewport:
     def _recolour(self, render: bool = True) -> None:
         if self.liver is None:
             return
+        self._update_camera()
+        self.colour_options.seen = self.camera_seen if self.mode == "live" else None
         c = self.colour_by.colouring(self.case, self.positions(), self.frame, self.colour_options)
         self.colouring = c
         self.liver.update(self.positions(), c)
@@ -156,12 +176,14 @@ class Viewport:
             a.SetVisibility(False)
         self.surface_view = LiverView(self.plotter, mesh, self.liver.colour, name="snapshot", outline=outline,
                                       outline_name="snapshot outline")
+        self._snapshot_mesh = mesh
         self.surface_view.set_colouring(colouring)
         m = frames.homogeneous(self._rotation)
         for a in self.surface_view.actors().values():
             a.user_matrix = m
         self.mode = "snapshot"
         self._show_legend(colouring, self.surface_view.actor.mapper, force=True)
+        self._update_camera()                      # the laparoscope looks at the liver on screen
         self.plotter.render()
 
     def back_to_live(self, render: bool = True) -> None:
@@ -178,6 +200,49 @@ class Viewport:
         if self.surface_view is not None:
             self.surface_view.remove()
             self.surface_view = None
+        self._snapshot_mesh = None
+
+    # -- the laparoscope ------------------------------------------------------------------------------------------
+    def set_laparoscope(self, values: dict) -> None:
+        self.laparoscope_values = {**cam.DEFAULTS, **values}
+        self._recolour()
+
+    def set_camera_visible(self, on: bool) -> None:
+        self.show_camera = on
+        self._recolour()
+
+    def look_through(self) -> None:
+        """See what the laparoscope sees (any view button returns to the usual views)."""
+        if self.case is None:
+            return
+        self.looking = True
+        self._recolour()
+
+    def _shown_surface(self) -> tuple[np.ndarray, np.ndarray]:
+        if self.mode == "snapshot" and self._snapshot_mesh is not None:
+            return self._snapshot_mesh.vertices, self._snapshot_mesh.triangles
+        return self.positions(), self.case.liver_surface.triangles
+
+    def _update_camera(self) -> None:
+        """Place the laparoscope on the liver shown now, and find what it sees, if anything needs it."""
+        if self.case is None or not (self.show_camera or self.looking or self.colour_by.key == "camera"):
+            self.camera, self.camera_seen = None, None
+            self.camera_layer.update(None)
+            return
+        v, t = self._shown_surface()
+        self.camera = cam.laparoscope(v, t, self.laparoscope_values, self.skin)
+        self.camera_seen = cam.seen_vertices(self.camera.resized(PREVIEW_WIDTH), v, t)
+        self.camera_layer.update(self.camera if self.show_camera and not self.looking else None)
+        areas = vertex_areas(v, t)
+        self.on_camera(self.camera, float(areas[self.camera_seen].sum() / areas.sum()))
+        if self.looking:
+            self._look()
+
+    def _look(self) -> None:
+        r, c = self._rotation, self.camera
+        self.plotter.camera_position = (tuple(r @ c.position), tuple(r @ c.target), tuple(r @ -c.axes[1]))
+        self.plotter.camera.view_angle = c.vertical_fov_deg
+        self.plotter.camera.clipping_range = (0.002, 3.0)
 
     def _show_legend(self, c: colormaps.Colouring, mapper, force: bool = False) -> None:
         key = None if c.scalars is None else (c.title, c.categories, tuple(c.clim))
@@ -234,6 +299,10 @@ class Viewport:
         self._apply_rotation()
 
     def set_view(self, name: str) -> None:
+        if self.looking:                           # back from the laparoscope's view
+            self.looking = False
+            self.plotter.camera.view_angle = VIEW_ANGLE
+            self._recolour(render=False)
         self.view = name
         distance = self._radius / np.sin(np.radians(VIEW_ANGLE / 2)) * 0.85
         self.plotter.camera_position = frames.camera(frames.VIEWS[name], self.rotation(), np.zeros(3), distance)
@@ -252,11 +321,15 @@ class Viewport:
             actor.user_matrix = m
         if self.overlays is not None:
             self.overlays.set_matrix(m)
+        self.camera_layer.set_matrix(m)
         if self.surface_view is not None:
             for a in self.surface_view.actors().values():
                 a.user_matrix = m
         self._update_cut()
-        if self._preset_camera is None or self._camera() == self._preset_camera:
+        if self.looking and self.camera is not None:                          # still through the laparoscope
+            self._look()
+            self.plotter.render()
+        elif self._preset_camera is None or self._camera() == self._preset_camera:
             self.set_view(self.view)                                          # views follow the bed
         else:                                                                 # the user moved the camera: turn it
             delta = new @ old.T                                               # with the bed, room up kept up

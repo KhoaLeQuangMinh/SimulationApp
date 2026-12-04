@@ -297,7 +297,10 @@ SimulationApp/
 │   │   ├── attachments.py      active_nodes(displacement, direction) (pull-only / press-only switching rule)
 │   │   ├── support.py          SupportRegion, SupportKind, SupportSet, SurfacePatch, Provenance (data only)
 │   │   ├── patches.py          SurfacePatch ↔ mesh nodes for any quality level (regions stored mesh-independently)
-│   │   └── metrics.py          displacement stats, region means, leak, support state, difference
+│   │   ├── metrics.py          displacement stats, region means, leak, support state, difference
+│   │   ├── deform.py           carry points through the deformation; rigid fit; random poses
+│   │   ├── camera.py           the laparoscope: pose from the front, depth buffer, what it sees
+│   │   └── partial.py          PIVOTS's random patch and noise (Perlin noise as VTK's)
 │   ├── case/                   CT → PreparedCase
 │   │   ├── loader.py           CaseVolume: CT, masks on demand, voxel↔world
 │   │   ├── derived/
@@ -363,6 +366,7 @@ SimulationApp/
 │   │   │   ├── anatomy.py      static anatomy actors, layer visibility, transparency
 │   │   │   ├── liver.py        dynamic liver actor (positions updated in place), colour map, CT wireframe
 │   │   │   ├── colormaps.py    scalar → colours, legends
+│   │   │   ├── camera_layer.py the laparoscope's viewing pyramid
 │   │   │   ├── overlays.py     draws OverlaySpecs: arrow, plane, point cloud, region patches, port
 │   │   │   └── picking.py      SurfacePicker: click a point, brush, lasso, "within X mm" (v1.1; reused by tools)
 │   │   └── panels/
@@ -370,6 +374,7 @@ SimulationApp/
 │   │       ├── scene_panel.py  layers, cut-away, colour-by, overlays on/off
 │   │       ├── readout.py      live metrics
 │   │       ├── snapshots_panel.py take / name / use as reference / compare / export
+│   │       ├── camera_panel.py the laparoscope (Camera tab)
 │   │       ├── supports.py     list of support regions: on/off, kind, stiffness, provenance (v1)
 │   │       ├── support_editor.py draw / edit / delete regions, set anchors (v1.1)
 │   │       └── run_bar.py      run, pause, reset, preset, quality, time, steps per second
@@ -825,14 +830,67 @@ volume change, and turns no triangles inside out (1 of 120,000). Built once per 
 | `liver_volume_f1.vtk` | the same volume deformed: the intraoperative volume |
 | `liver_volume_preop_f0.vtk` | the pre-operative volume in a random pose (PIVOTS's "with_rigid" training); its displacement includes the pose |
 | `liver_surface_f0.vtp`, `liver_surface_f1.vtp` | the CT-resolution surface before and after: the full-resolution intraoperative mesh |
-| `transforms.json` | the rotations: the liver's own best rigid fit (rotation, translation, the non-rigid remainder), the table tilt (patient to room), the random pose (seeded); a slot for the camera |
-| `statistics.yaml` | PIVOTS's displacement statistics (with and without the pose), and how the sample was made |
+| `liver_surface_partial_cam_f1.stl`, `..._cam_noisy_f1.vtp` | what the laparoscope sees of `liver_surface_f1` (section 9.2), clean and with PIVOTS's noise: the network's input |
+| `liver_surface_partial_f1.stl`, `..._noisy_f1.vtp` | a random patch of `liver_surface_f1` (PIVOTS's "random" partial surface), clean and noisy |
+| `transforms.json` | the rotations: the liver's own best rigid fit (rotation, translation, the non-rigid remainder), the table tilt (patient to room), the random pose (seeded); the camera (pose, intrinsics, the settings); the patch and noise drawn |
+| `statistics.yaml` | the sample's statistics with PIVOTS's pipeline's flat keys (`DisplacementStatisticsBlock_max_displacement_f0_to_f1`, `AddSurfaceNoiseFromCameraBlock_number_of_remaining_points_1`, ...), and how the sample was made (`SimulationApp_*`) |
 | `summary.json` | every setting, the measurements, where each part came from |
 
-About 18 MB per sample. Checked with PIVOTS's own loading steps on an s0050 sample: it splits the volume into surface
-and inside points, resamples the surface, and reads the ground-truth displacement (9.7 mm mean, as simulated). The
-partial intraoperative surfaces PIVOTS also trains on (random or camera views, clean or noisy) come with the camera
-step (section 16).
+The dataset folder also gets `statistics.pkl` (and the same as `statistics.yaml`): every sample's statistics by
+number. PIVOTS's trainer needs it to choose its samples (`data_filter`: enough points in the noisy partial surface,
+enough of the surface in the random patch) and to sort them by difficulty. Its test split always loads the random
+patches, so both kinds of partial surface are written.
+
+The random pose is PIVOTS's own (its pipeline's `RigidDisplacementBlock`): exactly ±20° about a random axis through the
+liver's mean position, then ±5 mm along each axis. Everything random in a sample (pose, patch, a random camera view,
+noise) is drawn from the sample's number, so a sample can be made again.
+
+About 22–27 MB per sample, written in 2–3 s (the full-resolution meshes are prepared once per case). Checked with
+PIVOTS's own code, unchanged, on three s0050 samples (stage 1; the default view and two random ones): its
+`DisplDataset` picks all three with its trainer's `data_filter` reading `statistics.pkl`, for each of the eight
+inputs (camera or random patch, noisy or clean, with or without the pose), and `LiverSampleCombined.load` gives 2,500
+pre-operative and intraoperative points with the ground-truth displacement as simulated (9.8 mm mean, 26.9 mm max;
+23.9 mm mean with the pose). The tests repeat the sample filters.
+
+### 9.2 Camera views (M6c)
+
+A laparoscope goes in through the front abdominal wall (ports at the umbilicus, the epigastrium, under the right ribs)
+and sees the front and lower surfaces of the liver; the back and the top lie against the diaphragm and are never seen.
+`domain/camera.py`:
+
+- **Pose, from the front.** Two angles from straight in front of the abdomen, in the patient frame so a view does not
+  change when the table tilts: toward the patient's right (−60 to 60°) and toward the feet (−30 to 80°; a port at the
+  umbilicus looks up at the liver from about 35–70°). The camera aims at the liver's centre plus two offsets, looks at
+  the first surface point in that direction, and stands `distance` in front of it (PIVOTS: 50–200 mm). Roll turns the
+  image; at 0 the patient's head is up. "Through the umbilicus" sets the angles toward the umbilical port.
+- **Inside the abdomen.** The CT shows the wall without CO2. With the CO2 in, the front wall is lifted by
+  `wall_lift` (assumed 30 mm), and the lens stays at least 15 mm (skin, fat, muscle) behind the lifted skin: a camera
+  asked to stand farther away is moved closer (`FrontSkin`: the height of the CT's front skin on a 5 mm grid). Without
+  this a straight-front view at 100 mm put the lens 4–10 cm outside the body.
+- **The camera itself:** PIVOTS's: 70° across, 16:9 or 4:3, 960 pixels across; pinhole, OpenCV conventions.
+- **What it sees:** the surface rendered into a depth buffer (numpy, perspective-correct); a vertex is seen if it is
+  in the image, faces the camera (vertex normal) and nothing is nearer at its pixel; a triangle if its three corners
+  are (as PIVOTS keeps them). On a sphere this matches a ray to every vertex (PIVOTS's method) to 0.01% of vertices; a
+  second sphere in front hides the right part. 0.15–0.3 s on the full-resolution liver.
+- **Not modelled (as in PIVOTS):** other organs, the falciform ligament and tools hiding the liver; light and
+  reflections; how a real stereo or depth camera fails. The noise stands in for those.
+
+`domain/partial.py` repeats PIVOTS's pipeline (`SurfaceExtractionBlock`, `AddSurfaceNoiseBlock`) with the same
+distributions, so the network gets the input it was designed for:
+- **Random patch:** around a random point, keep the points least likely to be dropped (distance, normal angle, Perlin
+  noise; random weights), 10–100 % of them.
+- **Noise:** Perlin displacement up to 10 mm (frequency 10–70 per m), Gaussian 0–3 mm per point, then holes (points
+  dropped where another Perlin noise is high, with the triangles on them). The Perlin noise is VTK's, ported to numpy
+  (identical values). PIVOTS first subdivides its coarse surfaces 5–15 times; ours is already at the CT's 1.5 mm, as
+  fine as theirs after subdividing, so it is not subdivided (the coverage estimate samples each triangle at seven
+  points to match).
+
+On s0050, from the default view (50° toward the feet, 120 mm) the camera sees 22% of the surface; straight from the
+front the wall brings it to 44 mm and it sees 5%; through the umbilicus, 118 mm and 16%.
+
+**In the window:** a Camera tab (generated controls): show the camera and colour what it sees (orange), look through
+it (the 3D view becomes its view; a view key returns), through the umbilicus, and "a random view from the front for
+each sample" (`camera.RANDOM_RANGES`). "Add to training set" uses this tab's view.
 
 ## 10. User interface
 
@@ -1030,6 +1088,7 @@ Each milestone ends with something you can use and a check that it works.
 | M5 | Live simulation | Physics process, run/pause/reset, generated physics panels, supports panel (switch, stiffness, provenance), live liver, colour maps, overlays, readout | Each setting can be changed while running, with a visible effect |
 | M6 | Snapshots and Final | Snapshots, compare and difference colouring, export, "Compute Final" with progress | The stage 3 vs stage 1 difference view; exported files match the command-line output |
 | M6b | Training data export | Full-resolution meshes carried through the deformation; PIVOTS layout (volumes with displacement, CT-resolution surfaces), the rotations (the liver's rigid part, the table, a random pose); "Add to training set" | A sample loads with PIVOTS's own loading steps; f0 + displacement = f1 |
+| M6c | Camera views | A laparoscope from the front of the abdomen (two angles, distance, aim, roll; kept inside the CO2-lifted wall), what it sees by depth buffer, PIVOTS's random patch and noise, PIVOTS's flat statistics and `statistics.pkl`; the Camera tab | Visibility matches a ray to every vertex on spheres; PIVOTS's sample filters pass on the exported statistics; the camera's points project inside its image |
 | M7 | Interactive speed and accuracy | Measure and tune the Interactive level (mesh size, contact-point count and weighted placement); `PERFORMANCE.md` with speed and the gap to Final per preset | ≥ 5 steps/s with collision on, **and** on every preset: shape difference to Final ≤ 2 mm (p95) and rigid leak ≤ 2 %. Otherwise a documented fallback (section 8) |
 | v1 | Release | README, the acceptance table re-run, tag | All of the above |
 | M8 | Support editor (v1.1) | `SurfacePicker` (point, brush, lasso, geodesic radius); editor panel; `AddRegion` / `EditRegion` / `RemoveRegion`; anchors; user-drawn provenance | A region drawn on the Interactive mesh holds the liver identically on the Final mesh; redrawing the left triangular by hand reproduces stage 1 within tolerance |
@@ -1078,5 +1137,5 @@ After that, see section 16.
 | 3 | **Tools** | Ultrasound probe, retractor, grasper as rigid moving shapes through ports on the skin; position control with force limits |
 | 4 | Patient-specific kidney fat | Fat thickness measured from the CT instead of 15 mm |
 | 5 | Moving diaphragm and wall | Toward the 45 mm movement toward the head measured in humans |
-| 0 | **Camera views and batch generation** (before the roadmap below, for the training data) | Partial intraoperative surfaces as a laparoscope at a port sees them, with noise (PIVOTS's `liver_surface_partial_*` files) and the camera pose in `transforms.json`; a batch generator sampling gas volume, tilt, stiffness and cut stage over cases |
+| 0 | **Batch generation** (before the roadmap below, for the training data; the camera views are done, M6c) | A batch generator sampling gas volume, tilt, stiffness, cut stage and camera views over cases; occlusion of the liver by other organs and the falciform ligament in the camera's view |
 | 6 | Contact that covers the whole surface | Replace sampled contact points by a method that also holds the surface between them (a distance field of the allowed space, or triangle-based collision), so stage 1 converges (section 8 result) |

@@ -1,5 +1,5 @@
 """Main window (docs/PLAN.md, section 10): top bar (case, quality, preset), panels on the left (scene, physics,
-supports), the 3D view with the run bar in the centre, the readout on the right.
+supports, camera), the 3D view with the run bar in the centre, the readout and the snapshots on the right.
 
 It receives its collaborators from the composition root (main.py): a provider factory for preparing cases, the
 physics modules (for their parameter declarations only) and a SimulationClient for the physics process. It sends
@@ -11,11 +11,13 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from simapp import __version__
 from simapp.app.background import BackgroundTask
 from simapp.app.case_loader import CaseLoader
+from simapp.app.panels.camera_panel import CameraPanel
 from simapp.app.panels.param_panel import ParamPanel
 from simapp.app.panels.readout import ReadoutPanel
 from simapp.app.panels.run_bar import RunBar
@@ -25,6 +27,7 @@ from simapp.app.panels.supports_panel import SupportsPanel
 from simapp.app.viewport import frames
 from simapp.app.viewport.colormaps import difference_colouring, displacement_colouring
 from simapp.app.viewport.viewport import Viewport
+from simapp.domain import camera as cam
 from simapp.domain.metrics import describe_shift
 from simapp.domain.params import Parameter, ParamKind, ParamValues
 from simapp.domain.types import CaseRef, Mesh, PreparedCase, Quality
@@ -35,7 +38,7 @@ from simapp.engine.session import Frame, Status
 from simapp.io.export import export_snapshot
 from simapp.io.runs import RunRequest
 from simapp.io.snapshots import Snapshot, SnapshotStore, compare, from_frame, from_run
-from simapp.io.training_export import export_training_sample
+from simapp.io.training_export import SampleSettings, export_training_sample
 from simapp.ports.case_provider import CaseProvider
 
 ProviderFactory = Callable[[Path], CaseProvider]          # data root -> provider
@@ -63,6 +66,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.store = SnapshotStore()
         self.reference_index: int | None = None
         self.training_dir: Path | None = None             # chosen once per session
+        self.camera_values: ParamValues = dict(cam.DEFAULTS)
+        self.random_camera = False                        # training samples: a random view from the front each
         self._tasks: list[BackgroundTask] = []
         self.ref: CaseRef | None = None
         self.quality = Quality.INTERACTIVE
@@ -85,6 +90,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(scroll(self.scene), "Scene")
         self.tabs.addTab(scroll(QtWidgets.QLabel("Open a case first.")), "Physics")
         self.tabs.addTab(scroll(QtWidgets.QLabel("Open a case first.")), "Supports")
+        self.camera_panel = CameraPanel()
+        self.camera_panel.set_values(self.camera_values)
+        self.tabs.addTab(scroll(self.camera_panel), "Camera")
         self.tabs.setMinimumWidth(370)
         centre = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(centre)
@@ -127,6 +135,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.snapshots.delete.connect(self.delete_snapshot)
         self.snapshots.renamed.connect(self._rename_snapshot)
         self.snapshots.live.connect(self.back_to_live)
+        self.camera_panel.changed.connect(self.change_camera)
+        self.camera_panel.shown.connect(self.show_camera)
+        self.camera_panel.look.connect(self.viewport.look_through)
+        self.camera_panel.umbilicus.connect(self.camera_through_umbilicus)
+        self.camera_panel.random_view.connect(lambda on: setattr(self, "random_camera", on))
+        self.viewport.on_camera = self._camera_placed
         self.run_bar.compute_final.connect(self.compute_final)
         self.run_bar.final_button.setEnabled(final_job is not None)
         if final_job is not None:
@@ -258,6 +272,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.snapshots.set_showing(False)
         self.snapshots.refresh(self.reference_index)
         self.scene.show_case()
+        self.camera_panel.umbilicus_button.setEnabled("umbilicus" in case.landmarks)
         self._make_panels(case)
         self.readout.clear()
         self.progress.hide()
@@ -347,6 +362,47 @@ class MainWindow(QtWidgets.QMainWindow):
     def _highlight(self, name: str) -> None:
         self.viewport.highlight_region(name)
         self.scene.show_colour(self.viewport.colour_by.key)
+
+    # -- the laparoscope (Camera tab) ------------------------------------------------------------------------------
+    def change_camera(self, key: str, value) -> None:
+        self.camera_values = {**self.camera_values, key: value}
+        self.viewport.set_laparoscope(self.camera_values)
+
+    def show_camera(self, on: bool) -> None:
+        """Draw the laparoscope and colour the liver by what it sees (back to displacement when hidden)."""
+        self.viewport.set_camera_visible(on)
+        if on or self.viewport.colour_by.key == "camera":
+            self.viewport.set_colour_by("camera" if on else "displacement")
+            self.scene.show_colour(self.viewport.colour_by.key)
+
+    def camera_through_umbilicus(self) -> None:
+        """Turn the camera to look from the umbilical port, the wall there lifted by the CO2."""
+        if self.case is None or "umbilicus" not in self.case.landmarks:
+            return
+        port = self.case.landmarks["umbilicus"] + np.array([0.0, self.camera_values["camera.wall_lift"], 0.0])
+        right, feet = cam.angles_toward(port, self.viewport.positions(), self.camera_values)
+        for key, value in (("camera.from_right", right), ("camera.from_feet", feet)):
+            p = next(p for p in cam.PARAMETERS if p.key == key)
+            self.camera_values[key] = float(np.clip(value, p.minimum, p.maximum))
+        self.camera_panel.set_values(self.camera_values)
+        self.viewport.set_laparoscope(self.camera_values)
+
+    def _camera_placed(self, camera: cam.Camera, seen_share: float) -> None:
+        where = ""
+        if self.viewport.skin is not None:
+            depth = self.viewport.skin.depth(camera.position)
+            if depth is None:
+                where = " It is beyond the side of the body."
+            elif depth >= 0:
+                where = f" The lens is {depth * 1000:.0f} mm behind the CT's skin."
+            else:
+                where = (f" The lens is {-depth * 1000:.0f} mm in front of the CT's skin, inside the wall the CO2 "
+                         f"lifts by {self.camera_values['camera.wall_lift'] * 1000:.0f} mm.")
+        asked = self.camera_values["camera.distance"]
+        short = f" (the abdominal wall is nearer than the {asked * 1000:.0f} mm asked)" if camera.limited else ""
+        self.camera_panel.details.setText(
+            f"Sees {seen_share * 100:.0f}% of the liver surface shown. Lens {camera.distance * 1000:.0f} mm from the "
+            f"point it looks at{short}.{where}")
 
     # -- frames -------------------------------------------------------------------------------------------------
     def _on_frame(self, frame: Frame) -> None:
@@ -481,7 +537,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if dataset is None:
             return None
         provider, ref, prepare = self.provider_for(self.ref.path.parent), self.ref, dict(self.prepare_values)
-        task = BackgroundTask(lambda: export_training_sample(s, provider.full_resolution(ref, prepare), dataset))
+        settings = SampleSettings(camera=dict(self.camera_values), random_camera=self.random_camera)
+        skin = self.viewport.skin
+        task = BackgroundTask(lambda: export_training_sample(s, provider.full_resolution(ref, prepare), dataset,
+                                                             settings=settings, skin=skin))
         task.done.connect(lambda folder: self.statusBar().showMessage(f"Training sample written: {folder}"))
         task.failed.connect(lambda msg: self._error(f"Could not write the training sample: {msg}"))
         task.finished.connect(lambda: self._tasks.remove(task) if task in self._tasks else None)

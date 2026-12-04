@@ -29,3 +29,6 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+
+# The user manual: its screenshots show a patient CT
+manual/

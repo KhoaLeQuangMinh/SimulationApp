@@ -68,6 +68,18 @@ def axis_angle(axis: np.ndarray, angle_deg: float) -> np.ndarray:
     return np.eye(3) + np.sin(t) * k + (1.0 - np.cos(t)) * (k @ k)
 
 
+def pivots_pose(rng: np.random.Generator, angle_deg: float = 20.0, shift: float = 0.005
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """The random pose of PIVOTS's data pipeline (RigidDisplacementBlock, run_nonrigid.py: create_random_rigid_transform
+    with fixed=True, 20 degrees, 5 mm): a rotation by exactly +-angle_deg about an axis drawn uniformly in a cube,
+    and a translation of exactly +-shift along each axis (signs at random). Returns (rotation, translation); the
+    rotation is about the liver's mean position, which the caller applies."""
+    angle = float(rng.choice([-1.0, 1.0])) * angle_deg
+    axis = rng.uniform(-1.0, 1.0, 3)
+    axis = axis if np.linalg.norm(axis) > 0 else np.array([1.0, 0.0, 0.0])
+    return axis_angle(axis, angle), rng.choice([-1.0, 1.0], 3) * shift
+
+
 def random_rigid(rng: np.random.Generator, max_angle_deg: float, max_translation: float
                  ) -> tuple[np.ndarray, np.ndarray]:
     """A random pose: rotation about a random axis by an angle up to max_angle_deg, and a translation of length up to

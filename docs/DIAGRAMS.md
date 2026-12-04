@@ -368,6 +368,14 @@ classDiagram
         +use as reference, export
         +add to training set
     }
+    class CameraPanel {
+        +angles, distance, aim, roll, field of view
+        +show what it sees, look through it
+        +through the umbilicus, random view per sample
+    }
+    class CameraLayer {
+        +update(camera)
+    }
     class FinalJob {
         <<window side>>
         +start(RunRequest)
@@ -398,6 +406,8 @@ classDiagram
     MainWindow *-- ScenePanel
     MainWindow *-- ReadoutPanel
     MainWindow *-- SnapshotPanel
+    MainWindow *-- CameraPanel
+    Viewport *-- CameraLayer
     MainWindow --> FinalJob : Compute Final
     FinalJob ..> PhysicsProcess : a second process running the command line's run_preset
     MainWindow *-- RunBar
