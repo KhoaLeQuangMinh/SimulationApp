@@ -8,6 +8,12 @@ Commands:
     simapp presets                                       list the named scenarios
     simapp run <case_dir> --preset NAME [--quality ...] [--set key=value ...] [--out runs]
                                                          simulate a preset and save the run
+    simapp batch init <config.yaml> <case_dir> [...]     write a batch configuration with the defaults
+    simapp batch estimate <config.yaml>                  how many samples, how much disk
+    simapp batch preview <config.yaml> [--views 8] [--out DIR]
+                                                         pictures of the camera views it would draw (no simulation)
+    simapp batch run <config.yaml> [--workers N] [--limit N]
+                                                         generate training data (resumes where it stopped)
 
 Later (docs/PLAN.md, section 11): report.
 """
@@ -127,6 +133,39 @@ def _run(case_dir: Path, preset: str, quality: str, sets: list[str], cache: Path
     return 0
 
 
+def _batch(a) -> int:
+    from simapp import batch
+    if a.action == "init":
+        if a.config.exists():
+            print(f"{a.config} exists already; not overwriting it")
+            return 1
+        config = batch.BatchConfig(cases=tuple(str(Path(c).resolve()) for c in a.cases))
+        a.config.write_text(batch.config_text(config))
+        print(f"wrote {a.config}: edit it, then `simapp batch estimate {a.config}`")
+        return 0
+    config = batch.load_config(a.config)
+    if a.action == "estimate":
+        import shutil
+        e = batch.estimate(config)
+        out = Path(config.output).resolve()
+        probe = out if out.exists() else next(p for p in out.parents if p.exists())
+        free = shutil.disk_usage(probe).free / 1024 ** 3
+        print(f"{config.deformations} deformations x {config.views} views = {e['samples']} samples")
+        print(f"disk: about {e['per_deformation_mb']:.0f} MB per deformation, {e['total_gb']:.1f} GB in all "
+              f"({free:.0f} GB free at {probe})")
+        print(f"time: about {config.deformations * 20 / max(config.workers, 1) / 60:.0f} h with {config.workers} "
+              f"workers (a Final run takes 10-25 min when several run at once)")
+        return 0 if e["total_gb"] < free else 1
+    if a.action == "preview":
+        out = a.out or Path(config.output) / "batch" / "preview"
+        batch.preview(config, a.views, out)
+        return 0
+    if a.workers:
+        from dataclasses import replace
+        config = replace(config, workers=a.workers)
+    return 1 if batch.run(config, limit=a.limit) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="simapp", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="command", required=True)
@@ -145,7 +184,24 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     r.add_argument("--cache", type=Path, default=Path("cache"))
     r.add_argument("--out", type=Path, default=Path("runs"))
+    b = sub.add_parser("batch", help="generate training data: many deformations, many camera views")
+    bs = b.add_subparsers(dest="action", required=True)
+    bi = bs.add_parser("init", help="write a configuration with the defaults")
+    bi.add_argument("config", type=Path)
+    bi.add_argument("cases", nargs="+", type=Path)
+    be = bs.add_parser("estimate", help="samples, disk space and time")
+    be.add_argument("config", type=Path)
+    bp = bs.add_parser("preview", help="pictures of views it would draw (the CT shape, no simulation)")
+    bp.add_argument("config", type=Path)
+    bp.add_argument("--views", type=int, default=8)
+    bp.add_argument("--out", type=Path, default=None)
+    br = bs.add_parser("run", help="run or resume the batch")
+    br.add_argument("config", type=Path)
+    br.add_argument("--workers", type=int, default=None)
+    br.add_argument("--limit", type=int, default=None, help="run at most this many deformations now")
     a = ap.parse_args(argv)
+    if a.command == "batch":
+        return _batch(a)
     if a.command == "presets":
         from simapp.engine.presets import PRESETS
         for p in PRESETS.values():

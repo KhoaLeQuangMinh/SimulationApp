@@ -9,9 +9,11 @@ table is tilted. The lens stays inside the abdomen: with the CO2 in, the front w
 and the camera is moved closer to the liver when it would otherwise be in or beyond the wall (FrontSkin, room).
 
 What it sees: the liver surface is rendered into a depth buffer at the camera's resolution (a pinhole camera, OpenCV
-conventions: x right, y down, z forward); a triangle is seen if it is the nearest surface at one pixel or more. Other
-organs and the abdominal wall do not hide the liver, as in PIVOTS's data pipeline (nonrigid-data-generation-pipeline,
-SurfaceExtractionFromCameraBlock, which casts rays to every vertex instead: the same result at this resolution).
+conventions: x right, y down, z forward); a point is seen if nothing is nearer on its line of sight. In the window and
+by default, other organs and the abdominal wall do not hide the liver, as in PIVOTS's data pipeline
+(nonrigid-data-generation-pipeline, SurfaceExtractionFromCameraBlock, which casts rays to every vertex instead: the same
+result at this resolution); the batch generator passes occluders (domain/occluders.py). The camera can have any pinhole
+intrinsics (fx, fy, principal point) and a round image field, as many laparoscopes show.
 """
 from __future__ import annotations
 
@@ -85,6 +87,10 @@ class Camera:
     height: int
     target: np.ndarray          # (3,) the point it looks at
     limited: bool = False       # the abdominal wall made it closer than asked
+    principal: tuple[float, float] | None = None    # pixel where the optical axis meets the image (default: centre)
+    aspect: float = 1.0         # fy / fx (non-square pixels)
+    field_radius: float | None = None               # px: a round image (the scope's field stop), about the principal
+    #                                                 point; None: the whole rectangle is image
 
     @property
     def distance(self) -> float:
@@ -92,17 +98,33 @@ class Camera:
 
     @property
     def focal_px(self) -> float:
+        """fx: from the field of view across the image (measured through the image centre)."""
         return self.width / 2.0 / np.tan(np.radians(self.fov_deg) / 2.0)
 
     @property
+    def fx(self) -> float:
+        return self.focal_px
+
+    @property
+    def fy(self) -> float:
+        return self.focal_px * self.aspect
+
+    @property
+    def cx(self) -> float:
+        return self.width / 2.0 if self.principal is None else float(self.principal[0])
+
+    @property
+    def cy(self) -> float:
+        return self.height / 2.0 if self.principal is None else float(self.principal[1])
+
+    @property
     def vertical_fov_deg(self) -> float:
-        return float(np.degrees(2.0 * np.arctan(self.height / 2.0 / self.focal_px)))
+        return float(np.degrees(2.0 * np.arctan(self.height / 2.0 / self.fy)))
 
     @property
     def intrinsics(self) -> np.ndarray:
-        """3x3 pinhole matrix K (pixels), principal point at the image centre."""
-        f = self.focal_px
-        return np.array([[f, 0.0, self.width / 2.0], [0.0, f, self.height / 2.0], [0.0, 0.0, 1.0]])
+        """3x3 pinhole matrix K (pixels)."""
+        return np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]])
 
     @property
     def world_to_camera(self) -> np.ndarray:
@@ -115,24 +137,52 @@ class Camera:
     def to_camera(self, points: np.ndarray) -> np.ndarray:
         return (np.atleast_2d(np.asarray(points, float)) - self.position) @ self.axes.T
 
+    def pixels(self, c: np.ndarray, z: np.ndarray) -> np.ndarray:
+        """(n, 2) pixel coordinates of camera-frame points c at depths z (z must be positive)."""
+        return np.stack([self.fx * c[:, 0] / z + self.cx, self.fy * c[:, 1] / z + self.cy], axis=1)
+
     def project(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Pixel coordinates (n, 2) and depth (n,) of points in front of the camera (nan behind it)."""
         c = self.to_camera(points)
         z = c[:, 2]
         with np.errstate(divide="ignore", invalid="ignore"):
-            uv = self.focal_px * c[:, :2] / z[:, None] + np.array([self.width, self.height]) / 2.0
+            uv = self.pixels(c, z)
         uv[z <= 0] = np.nan
         return uv, z
 
+    def in_field(self, uv: np.ndarray) -> np.ndarray:
+        """(n,) True for pixel coordinates inside the image (the rectangle, and the round field if there is one)."""
+        uv = np.atleast_2d(uv)
+        with np.errstate(invalid="ignore"):
+            ok = (uv[:, 0] >= 0) & (uv[:, 0] < self.width) & (uv[:, 1] >= 0) & (uv[:, 1] < self.height)
+            if self.field_radius is not None:
+                ok &= np.hypot(uv[:, 0] - self.cx, uv[:, 1] - self.cy) <= self.field_radius
+        return ok
+
+    def field_mask(self) -> np.ndarray:
+        """(height, width) True for the pixels that are image (pixel centres in the field)."""
+        y, x = np.mgrid[:self.height, :self.width]
+        return self.in_field(np.stack([x.ravel() + 0.5, y.ravel() + 0.5], 1)).reshape(self.height, self.width)
+
+    def rays(self) -> np.ndarray:
+        """(height, width, 3) camera-frame direction of each pixel centre, scaled to depth 1 (z = 1)."""
+        y, x = np.mgrid[:self.height, :self.width]
+        return np.stack([(x + 0.5 - self.cx) / self.fx, (y + 0.5 - self.cy) / self.fy, np.ones(x.shape)], -1)
+
     def frustum(self, depth: float) -> np.ndarray:
         """(4, 3) corners of the image at this depth: top left, top right, bottom right, bottom left."""
-        x, y = depth * self.width / 2.0 / self.focal_px, depth * self.height / 2.0 / self.focal_px
-        local = np.array([[-x, -y, depth], [x, -y, depth], [x, y, depth], [-x, y, depth]])
+        xs = depth * (np.array([0.0, self.width]) - self.cx) / self.fx
+        ys = depth * (np.array([0.0, self.height]) - self.cy) / self.fy
+        local = np.array([[xs[0], ys[0], depth], [xs[1], ys[0], depth], [xs[1], ys[1], depth],
+                          [xs[0], ys[1], depth]])
         return self.position + local @ self.axes
 
     def resized(self, width: int) -> Camera:
         """The same view at another resolution (the preview renders at a lower one)."""
-        return replace(self, width=int(width), height=max(1, round(self.height * width / self.width)))
+        k = width / self.width
+        return replace(self, width=int(width), height=max(1, round(self.height * k)),
+                       principal=None if self.principal is None else (self.principal[0] * k, self.principal[1] * k),
+                       field_radius=None if self.field_radius is None else self.field_radius * k)
 
     def moved(self, offset: np.ndarray) -> Camera:
         return replace(self, position=self.position + offset, target=self.target + offset)
@@ -219,7 +269,7 @@ def render(camera: Camera, vertices: np.ndarray, triangles: np.ndarray) -> tuple
     tri = np.asarray(triangles)
     c = camera.to_camera(vertices)
     z = c[:, 2]
-    uv = camera.focal_px * c[:, :2] / np.maximum(z, NEAR)[:, None] + np.array([w, h]) / 2.0   # behind: unused
+    uv = camera.pixels(c, np.maximum(z, NEAR))                                       # behind: unused
     tu, tv, tz = uv[tri, 0], uv[tri, 1], z[tri]
     front = (tz > NEAR).all(1)
     x0, x1 = np.ceil(tu.min(1) - 0.5), np.floor(tu.max(1) - 0.5)
@@ -267,21 +317,24 @@ def render(camera: Camera, vertices: np.ndarray, triangles: np.ndarray) -> tuple
     return ids.reshape(h, w), depth.reshape(h, w)
 
 
-def seen_vertices(camera: Camera, vertices: np.ndarray, triangles: np.ndarray, tolerance: float = TOLERANCE
+def seen_vertices(camera: Camera, vertices: np.ndarray, triangles: np.ndarray, tolerance: float = TOLERANCE,
+                  occluders: tuple[np.ndarray, np.ndarray] | None = None, depth: np.ndarray | None = None
                   ) -> np.ndarray:
-    """(n,) True for the vertices the camera sees: inside the image, facing the camera (by the vertex normal), with
-    nothing nearer than `tolerance` in front of them (the deepest of the four pixel centres around the vertex on the
-    image, so that a surface seen almost edge-on does not hide itself). Like PIVOTS's ray to every vertex, it keeps
-    the surface right up to the outline, where triangles are too thin on the image to cover a pixel of their own.
-    The surface must be closed (its triangles are oriented outward here)."""
+    """(n,) True for the vertices the camera sees: inside the image (and its round field), facing the camera (by the
+    vertex normal), with nothing nearer than `tolerance` in front of them (the deepest of the four pixel centres
+    around the vertex on the image, so that a surface seen almost edge-on does not hide itself). Like PIVOTS's ray to
+    every vertex, it keeps the surface right up to the outline, where triangles are too thin on the image to cover a
+    pixel of their own. The surface must be closed (its triangles are oriented outward here). `occluders`: other
+    surfaces (vertices, triangles) that can hide it: organs, ligaments, the abdominal wall. `depth`: the depth buffer
+    of exactly this camera, surface and occluders, if it was rendered already."""
     vertices = np.asarray(vertices, float)
     triangles = orient_outward(vertices, np.asarray(triangles))
-    _, depth = render(camera, vertices, triangles)
+    if depth is None:
+        _, depth = render(camera, *with_occluders(vertices, triangles, occluders))
     uv, z = camera.project(vertices)
     w, h = camera.width, camera.height
     facing = ((camera.position - vertices) * vertex_normals(vertices, triangles)).sum(1) > 0
-    with np.errstate(invalid="ignore"):
-        inside = facing & (z > NEAR) & (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
+    inside = facing & (z > NEAR) & camera.in_field(uv)
     seen = np.zeros(len(vertices), bool)
     i = np.flatnonzero(inside)
     x0, y0 = np.floor(uv[i, 0] - 0.5).astype(int), np.floor(uv[i, 1] - 0.5).astype(int)
@@ -293,9 +346,21 @@ def seen_vertices(camera: Camera, vertices: np.ndarray, triangles: np.ndarray, t
     return seen
 
 
-def seen_triangles(camera: Camera, vertices: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+def with_occluders(vertices: np.ndarray, triangles: np.ndarray, occluders: tuple[np.ndarray, np.ndarray] | None
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """One mesh of a surface and its occluders; the surface's triangles come first (render's ids below
+    len(triangles) are the surface)."""
+    if occluders is None or not len(occluders[1]):
+        return vertices, triangles
+    ov, ot = occluders
+    return np.concatenate([vertices, ov]), np.concatenate([triangles, np.asarray(ot) + len(vertices)])
+
+
+def seen_triangles(camera: Camera, vertices: np.ndarray, triangles: np.ndarray,
+                   occluders: tuple[np.ndarray, np.ndarray] | None = None, depth: np.ndarray | None = None
+                   ) -> np.ndarray:
     """(m,) True for the triangles the camera sees: all three corners seen (as PIVOTS's pipeline keeps them)."""
-    return seen_vertices(camera, vertices, triangles)[np.asarray(triangles)].all(1)
+    return seen_vertices(camera, vertices, triangles, occluders=occluders, depth=depth)[np.asarray(triangles)].all(1)
 
 
 @dataclass(frozen=True)

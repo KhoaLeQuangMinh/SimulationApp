@@ -300,7 +300,11 @@ SimulationApp/
 │   │   ├── metrics.py          displacement stats, region means, leak, support state, difference
 │   │   ├── deform.py           carry points through the deformation; rigid fit; random poses
 │   │   ├── camera.py           the laparoscope: pose from the front, depth buffer, what it sees
-│   │   └── partial.py          PIVOTS's random patch and noise (Perlin noise as VTK's)
+│   │   ├── partial.py          PIVOTS's random patch and noise (Perlin noise as VTK's)
+│   │   ├── ports.py            batch views: the scope through a port, varied intrinsics
+│   │   ├── occluders.py        batch views: organs, lifted wall, falciform ligament in the way
+│   │   ├── depth_cloud.py      batch views: a depth map's point cloud and its errors
+│   │   └── training_view.py    batch views: one view, drawn until the liver is in sight
 │   ├── case/                   CT → PreparedCase
 │   │   ├── loader.py           CaseVolume: CT, masks on demand, voxel↔world
 │   │   ├── derived/
@@ -378,7 +382,8 @@ SimulationApp/
 │   │       ├── supports.py     list of support regions: on/off, kind, stiffness, provenance (v1)
 │   │       ├── support_editor.py draw / edit / delete regions, set anchors (v1.1)
 │   │       └── run_bar.py      run, pause, reset, preset, quality, time, steps per second
-│   └── cli.py                  simapp prepare | run | report | presets (second composition root)
+│   ├── batch.py                simapp batch: many deformations x views, worker processes, resumable
+│   └── cli.py                  simapp prepare | run | presets | batch (second composition root)
 └── tests/
     ├── unit/                   domain maths (fast)
     ├── case/                   pipeline on a small synthetic phantom (fast)
@@ -872,8 +877,9 @@ and sees the front and lower surfaces of the liver; the back and the top lie aga
   in the image, faces the camera (vertex normal) and nothing is nearer at its pixel; a triangle if its three corners
   are (as PIVOTS keeps them). On a sphere this matches a ray to every vertex (PIVOTS's method) to 0.01% of vertices; a
   second sphere in front hides the right part. 0.15–0.3 s on the full-resolution liver.
-- **Not modelled (as in PIVOTS):** other organs, the falciform ligament and tools hiding the liver; light and
-  reflections; how a real stereo or depth camera fails. The noise stands in for those.
+- **Not modelled in the window (as in PIVOTS):** other organs, the falciform ligament and tools hiding the liver;
+  light and reflections; how a real stereo or depth camera fails. The batch generator adds all but the tools
+  (section 9.3).
 
 `domain/partial.py` repeats PIVOTS's pipeline (`SurfaceExtractionBlock`, `AddSurfaceNoiseBlock`) with the same
 distributions, so the network gets the input it was designed for:
@@ -891,6 +897,52 @@ front the wall brings it to 44 mm and it sees 5%; through the umbilicus, 118 mm 
 **In the window:** a Camera tab (generated controls): show the camera and colour what it sees (orange), look through
 it (the 3D view becomes its view; a view key returns), through the umbilicus, and "a random view from the front for
 each sample" (`camera.RANDOM_RANGES`). "Add to training set" uses this tab's view.
+
+### 9.3 Batch generation (M6d)
+
+`simapp batch` makes many training samples without the window (`simapp/batch.py`). Each **deformation** draws its
+settings, runs the Final simulation in a worker process, and writes `views` camera views of it as samples:
+
+| Drawn per deformation | Default |
+|---|---|
+| Surgical stage | 1, 2, 3 (chances 0.4, 0.3, 0.3) |
+| Head-up / left-down tilt | 0–30° / −5–20° |
+| Gas volume | 750–3000 ml |
+| Young's modulus, Poisson ratio, ligament stiffness | from short lists: 3, 5, 8 kPa; 0.45, 0.49; ×0.5, 1, 2 |
+
+- **Relative to supine.** The CT is the supine, loaded state (MODEL.md, section 1), so a sample's deformation is the
+  surgical run minus the supine run of the same model: x_f1 = x_CT + (x_surgery − x_supine). The supine runs depend
+  only on the material and ligament values, drawn from short lists, so the few references are run once and reused.
+- **Views as in surgery** (`domain/training_view.py`), each drawn again until the camera sees at least 8 % of the image
+  as liver and 3 % of the liver's surface (a surgeon moves the scope until the liver is in view):
+  - *Through a port* (`domain/ports.py`): a site among those used in liver surgery (umbilical, supra-umbilical,
+    right and left paramedian, epigastric, right subcostal, right flank; with jitter) on the front skin lifted by the
+    CO2 (30–60 mm, assumed); the scope goes in toward a point of the liver that faces it, the lens 60–200 mm from it,
+    past the abdominal wall and not inside the liver. A 30° scope (70 % of views) looks 30° off its shaft. The front
+    of the abdomen is up in the image, turned by up to ±20°.
+  - *Intrinsics:* field of view 55–95° across, 16:9, 4:3 or 5:4 images (900–960 pixels across), principal point
+    within ±3 %, pixel aspect 0.98–1.02, a round image field in 40 % of views. Lens distortion is not modelled
+    (undistorted images).
+  - *Occluders* (`domain/occluders.py`): the gallbladder moves rigidly with the liver around it (absent in 10 %);
+    stomach, colon, small bowel slide downhill with the tilt and sink away from the lifted wall by random amounts
+    (each left out in 15 %; the retroperitoneal duodenum hardly moves); the muscle-and-bone wall, its soft front
+    lifted by the CO2 but not over the ribs; the falciform ligament as a sheet from the liver to the lifted wall with
+    the round ligament in its free edge (40 %; otherwise a stump of the round ligament). These are rules, not a
+    model of the organs: they make the views less clean than PIVOTS's, which have no occluders.
+- **Two partial surfaces per view:** PIVOTS's (the seen triangles of the full-resolution surface, PIVOTS's noise), and a
+  depth map's (`domain/depth_cloud.py`): the liver's pixels back-projected, as real pipelines make point clouds
+  (P2I-LReg), with their errors: depth noise growing with depth squared (0–1.5 mm at 100 mm) plus a floor, a smooth
+  error across the image (0–4 mm at 100 mm), the mask a few pixels too large or small, the outline lost, glare holes
+  where the surface faces the lens, blotches (0–25 %); at most 20,000 points. `camera_files` chooses which takes
+  PIVOTS's camera file names (default `pivots`; `depth` to train PIVOTS on the depth style unchanged). Each sample also
+  has `camera_view.npz` (depth, liver mask, which part is in front, the round field), for 2D checks.
+- **Disk.** The deformation's volumes and surfaces (about 19 MB) are written once and hard-linked into its samples;
+  `poses` random pre-operative poses (4.4 MB each) are shared among its views; each view adds about 2.5 MB. About
+  70 MB per deformation of 10 views. On a disk that cannot hard-link (exFAT) the files are copied.
+- **Resuming.** Every draw comes from the seed and the sample's number; `batch/manifest.jsonl` lists finished
+  deformations, so a stopped batch continues where it stopped (only `workers` and `deformations` may change).
+- **Commands:** `simapp batch init <config.yaml> <case_dir> ...`, `estimate` (samples, disk, time), `preview` (pictures
+  of views on the CT shape, no simulation, seconds), `run [--workers N] [--limit N]`.
 
 ## 10. User interface
 
@@ -1089,6 +1141,7 @@ Each milestone ends with something you can use and a check that it works.
 | M6 | Snapshots and Final | Snapshots, compare and difference colouring, export, "Compute Final" with progress | The stage 3 vs stage 1 difference view; exported files match the command-line output |
 | M6b | Training data export | Full-resolution meshes carried through the deformation; PIVOTS layout (volumes with displacement, CT-resolution surfaces), the rotations (the liver's rigid part, the table, a random pose); "Add to training set" | A sample loads with PIVOTS's own loading steps; f0 + displacement = f1 |
 | M6c | Camera views | A laparoscope from the front of the abdomen (two angles, distance, aim, roll; kept inside the CO2-lifted wall), what it sees by depth buffer, PIVOTS's random patch and noise, PIVOTS's flat statistics and `statistics.pkl`; the Camera tab | Visibility matches a ray to every vertex on spheres; PIVOTS's sample filters pass on the exported statistics; the camera's points project inside its image |
+| M6d | Batch generation | `simapp batch`: deformations drawn over stage, tilt, gas, stiffness, minus the supine reference; views through ports with varied intrinsics, occluders (organs, wall, ligaments), PIVOTS's and a depth map's partial surfaces; shared files by hard link; resumable | Views through a port look at the liver at the scope's angle; occluders hide what is behind them; the depth cloud lies on the surface; samples pass PIVOTS's filters in both styles; the plan is reproducible and reuses references |
 | M7 | Interactive speed and accuracy | Measure and tune the Interactive level (mesh size, contact-point count and weighted placement); `PERFORMANCE.md` with speed and the gap to Final per preset | ≥ 5 steps/s with collision on, **and** on every preset: shape difference to Final ≤ 2 mm (p95) and rigid leak ≤ 2 %. Otherwise a documented fallback (section 8) |
 | v1 | Release | README, the acceptance table re-run, tag | All of the above |
 | M8 | Support editor (v1.1) | `SurfacePicker` (point, brush, lasso, geodesic radius); editor panel; `AddRegion` / `EditRegion` / `RemoveRegion`; anchors; user-drawn provenance | A region drawn on the Interactive mesh holds the liver identically on the Final mesh; redrawing the left triangular by hand reproduces stage 1 within tolerance |
@@ -1137,5 +1190,5 @@ After that, see section 16.
 | 3 | **Tools** | Ultrasound probe, retractor, grasper as rigid moving shapes through ports on the skin; position control with force limits |
 | 4 | Patient-specific kidney fat | Fat thickness measured from the CT instead of 15 mm |
 | 5 | Moving diaphragm and wall | Toward the 45 mm movement toward the head measured in humans |
-| 0 | **Batch generation** (before the roadmap below, for the training data; the camera views are done, M6c) | A batch generator sampling gas volume, tilt, stiffness, cut stage and camera views over cases; occlusion of the liver by other organs and the falciform ligament in the camera's view |
+| 0 | **Batch generation** (done: M6d, section 9.3) | Next for the data: more cases (TotalSegmentator CTs prepared with `simapp prepare`); tools in the view |
 | 6 | Contact that covers the whole surface | Replace sampled contact points by a method that also holds the surface between them (a distance field of the allowed space, or triangle-based collision), so stage 1 converges (section 8 result) |

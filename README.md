@@ -4,7 +4,7 @@ A desktop application that rebuilds a patient's abdomen from a CT scan and simul
 in laparoscopic surgery: patient position, CO2, the organs around it and the ligaments that hold it. You adjust the
 forces and see the result live in 3D.
 
-**Status:** milestone M6c (camera views for the training data). A case is prepared once and cached, then simulated in the window
+**Status:** milestone M6d (batch generation of training data). A case is prepared once and cached, then simulated in the window
 (`simapp-gui`) or from the command line (`simapp run <case_dir> --preset NAME`; `simapp presets` lists them): liver
 material, gravity and patient position, collision, support from the surrounding contents, CO2, and the liver's
 supports (IVC, bare area, ligaments, soft neighbours) with the surgical stages. States can be kept as snapshots,
@@ -86,6 +86,22 @@ built at the CT shape with the "supine-check" preset, ready to run.
   same run as `simapp run`, saved in `runs/`, and the result appears as a snapshot. You can keep exploring meanwhile.
 - The physics runs in its own process, so the window stays responsive while it computes. A case not yet prepared
   at a quality level is prepared in the background (a few minutes the first time).
+
+**Training data in bulk** (`simapp batch`, [docs/PLAN.md](docs/PLAN.md) section 9.3): many deformations (surgical
+stage, tilt, gas volume, stiffness drawn at random; each minus the supine run of the same model), and many views of
+each: a laparoscope through a port with varied intrinsics, organs, the abdominal wall and the falciform ligament in
+the way, and two partial surfaces per view (PIVOTS's, and a depth map's with the errors of real depth pipelines).
+
+```bash
+simapp batch init batch.yaml path/to/totalsegmentator/s0050
+simapp batch estimate batch.yaml
+simapp batch preview batch.yaml --views 8
+simapp batch run batch.yaml --workers 3
+```
+
+Edit `batch.yaml` first (output folder, number of deformations and views, ranges). `estimate` gives the disk space
+and time (a deformation takes 10–25 minutes; about 70 MB for 10 views); `preview` draws views on the CT shape in
+seconds, without simulating; `run` can be stopped and started again and continues where it stopped.
 
 ## Data
 
