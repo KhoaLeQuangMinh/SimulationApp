@@ -57,6 +57,7 @@ class View:
     depth_noise: dict
     tries: int = 1
     extra: dict = field(default_factory=dict)
+    depth_noisy_map: np.ndarray | None = None   # (h, w) noisy depth map (m) after PCA scaling
 
     @property
     def camera(self) -> cam.Camera:
@@ -73,7 +74,8 @@ class View:
 
 def draw(rng: np.random.Generator, body: Body, liver_sim: tuple[np.ndarray, np.ndarray],
          liver_full: tuple[np.ndarray, np.ndarray], nodes_rest: np.ndarray, nodes_moved: np.ndarray,
-         head_up: float, left_down: float, ranges: ViewRanges = ViewRanges()) -> View:
+         head_up: float, left_down: float, ranges: ViewRanges = ViewRanges(),
+         ct_range: float | None = None) -> View:
     """A view of the deformed liver: `liver_sim` is the simulation's surface (for placing the scope and the
     ligament), `liver_full` the full-resolution surface (what is seen); nodes: the simulation's tetrahedral nodes
     before and after the deformation (the gallbladder moves with them)."""
@@ -99,8 +101,10 @@ def draw(rng: np.random.Generator, body: Body, liver_sim: tuple[np.ndarray, np.n
         seen = submesh(fv, ft, seen_tri)
         if len(seen.vertices) < ranges.min_points or seen.area < ranges.min_surface_share * full_area:
             continue
-        noisy, mask, noise = dc.noisy_cloud(camera, dv, rng, ranges.depth)
+        noisy, mask, noise, z_noisy = dc.noisy_cloud(camera, dv, rng, ranges.depth, ct_range=ct_range,
+                                                     return_depth=True)
         if len(noisy.vertices) < ranges.min_points:
             continue
-        return View(placement, occ, dv, seen, dc.clean_cloud(camera, dv, ranges.depth), noisy, mask, noise, k)
+        return View(placement, occ, dv, seen, dc.clean_cloud(camera, dv, ranges.depth), noisy, mask, noise, k,
+                    depth_noisy_map=z_noisy)
     raise ValueError(f"no view of the liver in {ranges.tries} tries: the organs or the wall hide it from every port")

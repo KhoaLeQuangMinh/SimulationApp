@@ -106,7 +106,9 @@ class Simulator:
         self._last_good_surface = self.rest_surface.copy()
         self.time, self.max_speed, self.settled, self.unstable = 0.0, 0.0, False, False
         self._settle = SettleDetector(self.values["solver.settle_speed"], self.values["solver.settle_hold"],
-                                      self.values["solver.ramp_time"])
+                                      self.values["solver.ramp_time"],
+                                      window_steps=int(self.values["solver.settle_window_steps"]),
+                                      tol=float(self.values["solver.settle_tol"]))
         self._shared: dict = {}
 
     def set_values(self, changes: ParamValues) -> None:
@@ -136,7 +138,7 @@ class Simulator:
         self._shared = ctx.shared
         self.time = t
         self.max_speed = speed
-        self.settled = self._settle.update(t, self.max_speed)
+        self.settled = self._settle.update(t, self.max_speed, surface=self._last_good_surface)
 
     def run(self, max_time: float | None = None, record_every: float = 0.1,
             on_record: Callable[[Simulator], None] | None = None) -> RunResult:

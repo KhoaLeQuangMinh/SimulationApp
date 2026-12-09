@@ -66,6 +66,7 @@ class BatchConfig:
     seed: int = 0
     subtract_supine: bool = True
     camera_files: str = "depth"                              # which partial surface takes PIVOTS's camera file names
+    export_format: str = "pivots"                            # "pivots", "compact", or "both"
     deformation: DeformationRanges = DeformationRanges()
     view: ViewRanges = ViewRanges()
     noise: NoiseRanges = NoiseRanges()                       # PIVOTS's noise on its partial surfaces
@@ -218,6 +219,7 @@ def run_deformation(config: BatchConfig, task: Task) -> dict:
     from simapp.domain import camera as cam
     from simapp.domain.training_view import Body, draw
     from simapp.engine.presets import PRESETS
+    from simapp.io import compact_export as ce
     from simapp.io.runs import summary_of
     from simapp.io.snapshots import Snapshot
     from simapp.io.training_export import (
@@ -229,14 +231,19 @@ def run_deformation(config: BatchConfig, task: Task) -> dict:
         write_sample,
         write_shared,
     )
+    if config.export_format not in ("pivots", "compact", "both"):
+        raise ValueError(f"export_format must be 'pivots', 'compact', or 'both', not {config.export_format!r}")
+    want_pivots = config.export_format in ("pivots", "both")
+    want_compact = config.export_format in ("compact", "both")
     t0 = time.time()
     out = Path(config.output)
     sim, provider = _simulator(config.cache, task.case_dir)
     case = sim.case
-    for i in range(task.first_index, task.first_index + config.views):     # a stopped run's leftovers
-        shutil.rmtree(out / f"{i:06d}", ignore_errors=True)
-    shared_dir = out / "batch" / "deformations" / f"{task.k:06d}"
-    shutil.rmtree(shared_dir, ignore_errors=True)
+    if want_pivots:
+        for i in range(task.first_index, task.first_index + config.views):     # a stopped run's leftovers
+            shutil.rmtree(out / f"{i:06d}", ignore_errors=True)
+        shared_dir = out / "batch" / "deformations" / f"{task.k:06d}"
+        shutil.rmtree(shared_dir, ignore_errors=True)
 
     preset = PRESETS[task.preset]
     values = {**preset.values, **task.values}
@@ -257,34 +264,55 @@ def run_deformation(config: BatchConfig, task: Task) -> dict:
                     np.array(case.liver_volume.tetrahedra))
     ref_case = case.ref
     d = deform(snap, provider.full_resolution(ref_case, {}))
-    shared = write_shared(d, shared_dir)
-    settings = SampleSettings(noise=config.noise, patch=config.patch, pose_angle_deg=config.pose_angle_deg,
-                              pose_shift=config.pose_shift)
-    poses = []
-    for p in range(max(1, config.poses)):
-        seed = config.seed * 1_000_000_007 + task.k * 1000 + p
-        pose = draw_pose(d, np.random.default_rng([seed, 0]), seed, config.pose_angle_deg, config.pose_shift)
-        poses.append(write_pose(d, pose, shared_dir / f"liver_volume_preop_f0_pose{p}.vtk"))
+    case_rec = ce.build_case_record(Path(task.case_dir).name, d.s0.vertices, d.s0.triangles)
+    def_rec = None
+    if want_compact:
+        ce.write_case(out, case_rec)
+        def_rec = ce.build_deformation_record(case_rec, task.k, d.s1.vertices)
+        ce.write_deformation(out, def_rec, {"preset": task.preset, "values": task.values,
+                                            "settled": bool(result.settled), "stopped_at": float(result.stopped_at),
+                                            "wall_time_s": time.time() - t0})
+    shared = poses = settings = None
+    if want_pivots:
+        shared = write_shared(d, shared_dir)
+        settings = SampleSettings(noise=config.noise, patch=config.patch, pose_angle_deg=config.pose_angle_deg,
+                                  pose_shift=config.pose_shift)
+        poses = []
+        for p in range(max(1, config.poses)):
+            seed = config.seed * 1_000_000_007 + task.k * 1000 + p
+            pose = draw_pose(d, np.random.default_rng([seed, 0]), seed, config.pose_angle_deg, config.pose_shift)
+            poses.append(write_pose(d, pose, shared_dir / f"liver_volume_preop_f0_pose{p}.vtk"))
     body = Body(case.anatomy, cam.FrontSkin.of(case.anatomy["skin"].vertices), _umbilicus(case),
                 case.anatomy["ribs + sternum"].vertices if "ribs + sternum" in case.anatomy else None)
     head_up, left_down = d.table
     samples = []
+    compact_rows = []
     for j in range(config.views):
         index = task.first_index + j
         rng = np.random.default_rng([config.seed, 2_000_003, index])
         view = draw(rng, body, (surface, case.liver_surface.triangles), (d.s1.vertices, d.s1.triangles), rest_nodes,
-                    nodes, head_up, left_down, config.view)
-        slot = CameraSlot(view.camera, {"port_site": view.placement.site,
-                                        "scope_angle_deg": view.placement.scope_angle_deg},
-                          view.seen, "a laparoscope through a port in the abdominal wall, the CO2 lifting the wall, "
-                                     "organs and ligaments in the way (domain/training_view.py)", view)
-        _, stats = write_sample(d, out, index, slot, settings, seed=config.seed * 1_000_000_007 + index,
-                                shared=shared, pose=poses[j % len(poses)], camera_files=config.camera_files,
-                                record=False)
-        samples.append({"index": index, "stats": stats})
+                    nodes, head_up, left_down, config.view, ct_range=case_rec.ct_range)
+        sample_seed = config.seed * 1_000_000_007 + index
+        if want_pivots:
+            slot = CameraSlot(view.camera, {"port_site": view.placement.site,
+                                            "scope_angle_deg": view.placement.scope_angle_deg},
+                              view.seen, "a laparoscope through a port in the abdominal wall, the CO2 lifting the wall, "
+                                         "organs and ligaments in the way (domain/training_view.py)", view)
+            _, stats = write_sample(d, out, index, slot, settings, seed=sample_seed,
+                                    shared=shared, pose=poses[j % len(poses)], camera_files=config.camera_files,
+                                    record=False)
+            samples.append({"index": index, "stats": stats})
+        if want_compact:
+            _, row = ce.write_sample(out, index, case_rec, def_rec, view, seed=sample_seed,
+                                     meta={"preset": task.preset, "values": task.values})
+            compact_rows.append(row)
+            if not want_pivots:
+                samples.append({"index": index})
     return {"k": task.k, "case": Path(task.case_dir).name, "preset": task.preset, "values": task.values,
-            "reference_key": task.reference_key, "settled": bool(result.settled), "wall_time_s": time.time() - t0,
-            "mean_displacement_m": float(np.linalg.norm(d.v1 - d.v0, axis=1).mean()), "samples": samples}
+            "reference_key": task.reference_key, "settled": bool(result.settled), "stopped_at": float(result.stopped_at),
+            "wall_time_s": time.time() - t0,
+            "mean_displacement_m": float(np.linalg.norm(d.v1 - d.v0, axis=1).mean()),
+            "samples": samples, "compact_rows": compact_rows}
 
 
 def _umbilicus(case) -> np.ndarray:
@@ -355,16 +383,23 @@ def run(config: BatchConfig, report: Callable[[str], None] = print, limit: int |
                 report(f"  reference {r.get('key', '?')}: {'failed: ' + r['error'] if 'error' in r else 'done'}")
         t0 = time.time()
         finished = 0
+        all_compact_rows: list[dict] = []
         for r in pool.imap_unordered(_work, [("deformation", config, t, None) for t in todo]):
             finished += 1
             with manifest.open("a") as f:
-                f.write(json.dumps({k: v for k, v in r.items() if k not in ("samples", "kind")}, default=str) + "\n")
+                f.write(json.dumps({k: v for k, v in r.items()
+                                    if k not in ("samples", "compact_rows", "kind")}, default=str) + "\n")
             if "error" in r:
                 failures += 1
                 report(f"  deformation {r['k']} failed: {r['error']}")
                 continue
             for sample in r["samples"]:
-                add_to_dataset_statistics(out, sample["index"], sample["stats"])
+                if "stats" in sample:
+                    add_to_dataset_statistics(out, sample["index"], sample["stats"])
+            if r.get("compact_rows"):
+                all_compact_rows.extend(r["compact_rows"])
+                from simapp.io.compact_export import write_index
+                write_index(out, all_compact_rows)
             rate = (time.time() - t0) / finished
             report(f"  deformation {r['k']} ({r['preset']}, {r['wall_time_s'] / 60:.1f} min, mean "
                    f"{r['mean_displacement_m'] * 1000:.1f} mm): samples {r['samples'][0]['index']}-"

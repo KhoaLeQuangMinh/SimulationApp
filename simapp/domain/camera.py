@@ -127,6 +127,16 @@ class Camera:
         return np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]])
 
     @property
+    def centred(self) -> Camera:
+        """Same camera with principal point at the image centre (W/2, H/2), as P2I-LReg back-projects clouds."""
+        return replace(self, principal=None)
+
+    @property
+    def intrinsics_centred(self) -> np.ndarray:
+        """3x3 pinhole matrix K_c with principal point at (W/2, H/2)."""
+        return self.centred.intrinsics
+
+    @property
     def world_to_camera(self) -> np.ndarray:
         """4x4: a point in this frame -> camera coordinates (x right, y down, z forward, m)."""
         m = np.eye(4)
@@ -265,6 +275,18 @@ def render(camera: Camera, vertices: np.ndarray, triangles: np.ndarray) -> tuple
 
     A z-buffer in numpy: each triangle is tested at the pixel centres inside its bounding box, depth is
     interpolated perspective-correctly (1/z is linear on the image)."""
+    ids, depth, _ = _render(camera, vertices, triangles, want_bary=False)
+    return ids, depth
+
+
+def render_with_bary(camera: Camera, vertices: np.ndarray, triangles: np.ndarray
+                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Like `render`, also returning perspective-correct 3D barycentric weights (height, width, 3) for each hit pixel."""
+    return _render(camera, vertices, triangles, want_bary=True)
+
+
+def _render(camera: Camera, vertices: np.ndarray, triangles: np.ndarray, want_bary: bool
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     w, h = camera.width, camera.height
     tri = np.asarray(triangles)
     c = camera.to_camera(vertices)
@@ -293,6 +315,7 @@ def render(camera: Camera, vertices: np.ndarray, triangles: np.ndarray) -> tuple
     counts = np.where(good, nx * (y1 - y0 + 1), 0)
     depth = np.full(w * h, np.inf)
     ids = np.full(w * h, -1, np.int64)
+    bary = np.zeros((w * h, 3), np.float32) if want_bary else None
     ends = np.cumsum(counts)
     start = 0
     while start < len(sel):                                   # triangles in groups of about CHUNK pixel tests
@@ -310,11 +333,20 @@ def render(camera: Camera, vertices: np.ndarray, triangles: np.ndarray) -> tuple
         inside = (l0 >= 0) & (l1 >= 0) & (l0 + l1 <= 1)
         inv_z = az[t] * cx + bz[t] * cy + cz[t]
         inside &= inv_z > 0
-        pix, dep, which = (py * w + px)[inside], 1.0 / inv_z[inside], sel[t[inside]]
+        ti = t[inside]
+        pix, dep, which = (py * w + px)[inside], 1.0 / inv_z[inside], sel[ti]
         np.minimum.at(depth, pix, dep)
         win = dep <= depth[pix]
         ids[pix[win]] = which[win]
-    return ids.reshape(h, w), depth.reshape(h, w)
+        if want_bary:
+            tw = ti[win]
+            w0 = (l0[inside][win] * iz0[tw]) / inv_z[inside][win]
+            w1 = (l1[inside][win] * iz1[tw]) / inv_z[inside][win]
+            w2 = 1.0 - w0 - w1
+            bary[pix[win], 0] = w0
+            bary[pix[win], 1] = w1
+            bary[pix[win], 2] = w2
+    return ids.reshape(h, w), depth.reshape(h, w), (None if bary is None else bary.reshape(h, w, 3))
 
 
 def seen_vertices(camera: Camera, vertices: np.ndarray, triangles: np.ndarray, tolerance: float = TOLERANCE,
