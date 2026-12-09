@@ -64,9 +64,9 @@ def _subdivide(v: np.ndarray, t: np.ndarray, rounds: int = 2) -> tuple[np.ndarra
 def _test_camera(width: int = 240, height: int = 180, principal=(132.0, 84.0)) -> cam.Camera:
     # Looking along -y from (0, 0.25, 0) toward origin, head (+z) up in image (-down)
     pos = np.array([0.0, 0.25, 0.0])
-    right = np.array([1.0, 0.0, 0.0])
     down = np.array([0.0, 0.0, -1.0])
     forward = np.array([0.0, -1.0, 0.0])
+    right = np.cross(down, forward)
     axes = np.stack([right, down, forward])
     return cam.Camera(pos, axes, fov_deg=70.0, width=width, height=height, target=np.zeros(3), principal=principal)
 
