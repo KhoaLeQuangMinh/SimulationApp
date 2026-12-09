@@ -65,6 +65,7 @@ class BatchConfig:
     workers: int = 3                                         # simulations at the same time
     seed: int = 0
     subtract_supine: bool = True
+    stop_when_settled: bool = True                           # override preset _REPRODUCE so settled runs stop early
     camera_files: str = "depth"                              # which partial surface takes PIVOTS's camera file names
     export_format: str = "pivots"                            # "pivots", "compact", or "both"
     deformation: DeformationRanges = DeformationRanges()
@@ -207,7 +208,8 @@ def run_reference(config: BatchConfig, task: Task, folder: str) -> str:
     out = Path(folder) / f"{task.reference_key}.npz"
     if not out.exists():
         sim, _ = _simulator(config.cache, task.case_dir)
-        nodes, surface, _ = _simulate(sim, task.reference)
+        ref_vals = {**task.reference, "solver.stop_when_settled": bool(config.stop_when_settled)}
+        nodes, surface, _ = _simulate(sim, ref_vals)
         tmp = out.with_name(f".{out.stem}.{mp.current_process().pid}.npz")
         np.savez(tmp, nodes=nodes, surface=surface)
         tmp.replace(out)
@@ -246,7 +248,7 @@ def run_deformation(config: BatchConfig, task: Task) -> dict:
         shutil.rmtree(shared_dir, ignore_errors=True)
 
     preset = PRESETS[task.preset]
-    values = {**preset.values, **task.values}
+    values = {**preset.values, **task.values, "solver.stop_when_settled": bool(config.stop_when_settled)}
     nodes, surface, result = _simulate(sim, values)
     rest_nodes, rest_surface = np.array(case.liver_volume.nodes, float), np.array(case.liver_surface.vertices, float)
     if task.reference is not None:
