@@ -264,7 +264,7 @@ def run_deformation(config: BatchConfig, task: Task) -> dict:
                     np.array(case.liver_volume.tetrahedra))
     ref_case = case.ref
     d = deform(snap, provider.full_resolution(ref_case, {}))
-    case_rec = ce.build_case_record(Path(task.case_dir).name, d.s0.vertices, d.s0.triangles)
+    case_rec = ce.build_case_record(Path(task.case_dir).name, d.s0, d.s1.triangles)
     def_rec = None
     if want_compact:
         ce.write_case(out, case_rec)
