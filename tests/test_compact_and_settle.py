@@ -149,7 +149,7 @@ def test_compact_export_kabsch_correspondences_and_size(tmp_path: Path):
     dv = dc.view(camera, (v1, t))
     noisy, mask, noise, z_noisy = dc.noisy_cloud(camera, dv, np.random.default_rng(1),
                                                  ct_range=case_rec.ct_range, return_depth=True)
-    placement = Placement(camera, "umbilicus", 0.0, np.zeros(3), np.zeros(3), 0.0)
+    placement = Placement(camera, np.zeros(3), "umbilical", 0.0, 0.04, 0.05)
     view = View(placement, Occluders({}, {}), dv, Surface(v1, t), dc.clean_cloud(camera, dv), noisy, mask, noise, 1,
                 depth_noisy_map=z_noisy)
     sample_path, row = ce.write_sample(tmp_path, 0, case_rec, def_rec, view, seed=0, meta={"preset": "surgery-stage1"})
