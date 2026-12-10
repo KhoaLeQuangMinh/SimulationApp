@@ -41,7 +41,7 @@ MIN_SHAFT = 0.03            # m: and at least this far in from the skin
 
 @dataclass(frozen=True)
 class IntrinsicsRanges:
-    fov_deg: tuple[float, float] = (50.0, 72.0)           # across the image (matches P2I-LReg 51-68 deg, fx/W ~ 0.80)
+    fov_deg: tuple[float, float] = (48.0, 68.0)           # across the image (matches P2I-LReg 51-68 deg, fx/W ~ 0.82)
     shapes: tuple[str, ...] = ("16:9", "4:3")
     principal_offset: float = 0.03                         # share of the width/height, at most (normal, sd = half)
     aspect: tuple[float, float] = (0.98, 1.02)             # fy / fx
@@ -54,7 +54,7 @@ class ScopeRanges:
     sites: Mapping[str, tuple[float, float, float]] = field(default_factory=lambda: dict(PORT_SITES))
     site_jitter: float = 0.012                             # m, sd, each direction on the skin
     wall_lift: tuple[float, float] = (0.05, 0.09)          # m: CO2 pneumoperitoneum wall lift (12-15 mmHg)
-    distance: tuple[float, float] = (0.07, 0.20)           # m: lens to the point it looks at
+    distance: tuple[float, float] = (0.08, 0.20)           # m: lens to the point it looks at
     angled: float = 0.7                                    # chance of a 30 degree scope (else 0 degrees)
     scope_angle_deg: float = 30.0
     roll_deg: float = 20.0                                 # the image turned by up to this, either way

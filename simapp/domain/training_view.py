@@ -29,10 +29,11 @@ class ViewRanges:
     scope: ports.ScopeRanges = ports.ScopeRanges()
     occluders: oc.OccluderRanges = oc.OccluderRanges()
     depth: dc.DepthNoiseRanges = dc.DepthNoiseRanges()
-    min_liver_share: float = 0.08           # of the image's pixels, at least
+    min_liver_share: float = 0.20           # of the image's pixels, at least (98.8% of P2I-LReg >= 20%)
+    min_center_liver_share: float = 0.35    # of the centre 40% box, at least (rejects bowel blocking the lens)
     min_points: int = 300                   # the noisy depth cloud and PIVOTS's view, at least this many points
     min_surface_share: float = 0.03         # PIVOTS's view: at least this share of the liver's surface (by area)
-    tries: int = 40
+    tries: int = 60
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,12 @@ def draw(rng: np.random.Generator, body: Body, liver_sim: tuple[np.ndarray, np.n
         dv = dc.view(camera, (fv, ft), (ov, ot, oid))
         if dv.liver.sum() < ranges.min_liver_share * dv.field.sum():
             continue
+        if ranges.min_center_liver_share > 0.0:
+            h, w = dv.liver.shape
+            ch0, ch1 = int(h * 0.3), int(h * 0.7)
+            cw0, cw1 = int(w * 0.3), int(w * 0.7)
+            if dv.liver[ch0:ch1, cw0:cw1].mean() < ranges.min_center_liver_share:
+                continue
         seen_tri = cam.seen_triangles(camera, fv, ft, occluders=(ov, ot), depth=dv.depth)
         seen = submesh(fv, ft, seen_tri)
         if len(seen.vertices) < ranges.min_points or seen.area < ranges.min_surface_share * full_area:
